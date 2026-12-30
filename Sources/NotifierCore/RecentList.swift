@@ -87,13 +87,16 @@ public enum DeliveryOrigin: Sendable, Equatable {
     case received
     /// A notification for which the user chose "Show Again" in the recent notifications menu.
     case showAgain
+    /// A case tried from the settings window. Like Show Again, the user asked for it directly, so it bypasses Do Not Disturb,
+    /// and it is not recorded, so that trying a few does not push real notifications out of the list.
+    case settingsTest
 
     /// Decided 2026-12-17: Show Again concerns a notification already in the list, so it is not recorded again.
     /// Recording it would raise ×N and change the order, altering the list the user saw merely by touching it.
     public var recordsInRecents: Bool {
         switch self {
         case .received: return true
-        case .showAgain: return false
+        case .showAgain, .settingsTest: return false
         }
     }
 
@@ -102,7 +105,7 @@ public enum DeliveryOrigin: Sendable, Equatable {
     public var respectsDoNotDisturb: Bool {
         switch self {
         case .received: return true
-        case .showAgain: return false
+        case .showAgain, .settingsTest: return false
         }
     }
 

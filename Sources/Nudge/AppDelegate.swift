@@ -29,9 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.info(AppBundle.isApp ? "Running as Nudge.app: \(Bundle.main.bundlePath)" : "Running as an executable without a bundle: system notifications off")
         let coordinator = NotificationCoordinator(system: system)
         let menuController = StatusMenuController(coordinator: coordinator)
-        coordinator.onStateChange = { [weak self, weak menuController] in
+        coordinator.onStateChange = { [weak menuController] in
             menuController?.refresh()
-            self?.settingsModel.doNotDisturb = coordinator.doNotDisturb
         }
         menuController.onOpenSettings = { [weak self] in
             self?.openSettings()
@@ -39,16 +38,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.coordinator = coordinator
         self.menuController = menuController
 
-        settingsModel.doNotDisturb = coordinator.doNotDisturb
         settingsModel.applyPort = { [weak self] port in
             guard let self else { return .failure(PortChangeError(message: "Nudge is shutting down.")) }
             return await self.changePort(to: port)
         }
-        settingsModel.sendTestBanner = { [weak coordinator] in
-            coordinator?.sendSettingsTestBanner()
-        }
         settingsModel.sendTest = { [weak coordinator] test in
-            coordinator?.sendSettingsTest(test)
+            coordinator?.sendTest(test)
+        }
+        settingsModel.clearTests = { [weak coordinator] in
+            coordinator?.removeTests()
         }
         settingsModel.relaunch = {
             Relauncher.relaunch()

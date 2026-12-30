@@ -118,10 +118,10 @@ final class NotificationCoordinator {
         }
     }
 
-    /// The entry point shared by HTTP and the menu's test notification.
+    /// The entry point shared by HTTP, the menu's test notification and "Try it" in the settings window.
     @discardableResult
     func receive(_ request: NotifyRequest) -> ReceiveBatchResult {
-        deliver(request, origin: .received)
+        deliver(request, origin: request.test == nil ? .received : .settingsTest)
     }
 
     /// "Show Again" in the recent notifications menu.
@@ -299,7 +299,7 @@ final class NotificationCoordinator {
             return
         }
         let banner = styled.forStyle(.banner)
-        if doNotDisturb {
+        if doNotDisturb, styled.test == nil {
             board.recordSuppressed(banner, now: uptime, id: id, receivedAt: Date())
         } else {
             let receipt = board.receive(banner, now: uptime, id: id, receivedAt: Date())
@@ -334,81 +334,33 @@ final class NotificationCoordinator {
         ))
     }
 
-    /// The kinds of test button in the settings window (decided 2026-12-24: banner and beside the mouse separately, and banners by kind).
-    enum SettingsTest: String, CaseIterable {
-        case action, failure, done, info, question, sticky, burst, cursor
+    /// "Try it" in the settings window. The requests go in where those from the HTTP server do, replacing what the same case left on screen.
+    /// Returns why nothing was shown, if so.
+    func sendTest(_ test: NotificationTest) -> String? {
+        removeTests(test)
+        for request in test.requests {
+            let result = receive(request)
+            if let rejection = result.rejection { return rejection.message }
+            // Behind "N more" the question would not be seen.
+            if let id = result.questionID, !board.isExpandedInDecide(id: id) { toggleDecideExpanded() }
+        }
+        return nil
     }
 
-    private var settingsTestCount = 0
-
-    /// Settings window test notifications. Sent to our own HTTP server so they follow the real path exactly (questions and groups too).
-    /// No key is given, so each press is a new notification, and pressing quickly shows how they stack.
-    func sendSettingsTest(_ test: SettingsTest) {
-        settingsTestCount += 1
-        let n = settingsTestCount
-        var bodies: [[String: Any]] = []
-        let base: [String: Any] = ["source": "nudge-settings", "icon": "nudge"]
-        func card(_ kind: String, _ title: String, _ extra: [String: Any] = [:]) -> [String: Any] {
-            var body = base
-            body["title"] = "\(title) #\(n)"
-            body["kind"] = kind
-            body["styles"] = ["banner"]
-            body.merge(extra) { $1 }
-            return body
+    /// Takes away what "Try it" has shown: one case, or everything if test is nil.
+    func removeTests(_ test: NotificationTest? = nil) {
+        // The card goes first, so that withdrawing its question does not make it say "Answered elsewhere".
+        for card in board.removeTests(test, now: uptime) where card.question?.isLive == true {
+            _ = questions.withdraw(id: card.id)
         }
-        switch test {
-        case .action: bodies = [card("action", "Test action", ["body": "Needs your attention"])]
-        case .failure: bodies = [card("failure", "Test failure", ["body": "Something failed"])]
-        case .done: bodies = [card("done", "Test done", ["body": "Finished"])]
-        case .info: bodies = [card("info", "Test info", ["body": "For your information"])]
-        case .question:
-            var q = base
-            q["title"] = "Test question #\(n)"
-            q["body"] = "Answer is returned to the sender"
-            q["kind"] = "action"
-            q["buttons"] = "yesNo"
-            q["expiresInMs"] = 120_000
-            q["source"] = "nudge-settings-q\(n)"
-            bodies = [q]
-        case .sticky: bodies = [card("info", "Test sticky", ["body": "Stays until closed", "durationMs": 0])]
-        case .burst:
-            // Send 6 at once from the same source to see whether they become a group card.
-            for i in 1...6 {
-                var b = card(i <= 2 ? "failure" : "done", "Test burst \(i)")
-                b["source"] = "nudge-settings-burst"
-                bodies.append(b)
-            }
-        case .cursor:
-            var c = base
-            c["title"] = "Test cursor #\(n)"
-            c["kind"] = "done"
-            c["styles"] = ["cursor"]
-            bodies = [c]
-        }
-        guard let url = URL(string: "http://127.0.0.1:\(serverPort)/notify") else { return }
-        let payloads = bodies.compactMap { try? JSONSerialization.data(withJSONObject: $0) }
-        Task.detached {
-            for payload in payloads {
-                var request = URLRequest(url: url, timeoutInterval: 3)
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.httpBody = payload
-                _ = try? await URLSession.shared.data(for: request)
+        for id in scheduler.removeTests(test) { cursor.expire(id: id) }
+        if test == nil {
+            // A system notification is replaced by itself when sent again, as its identifier is the same.
+            for request in NotificationTest.system.requests {
+                system.remove(identifier: SystemNotificationRules.identifier(for: request, id: UUID()))
             }
         }
-    }
-
-    /// "Show Test Banner" in the settings window. Briefly shows a real banner and cursor toast to see the inactive glass look.
-    func sendSettingsTestBanner() {
-        receive(NotifyRequest(
-            title: "Nudge settings test",
-            body: "This is how notifications look with the current settings.",
-            kind: .info,
-            key: "nudge-settings-test",
-            source: "nudge-settings",
-            styles: [.banner, .cursor],
-            durationMs: 6_000
-        ))
+        refreshBoard()
     }
 
     func snooze(_ request: NotifyRequest) {

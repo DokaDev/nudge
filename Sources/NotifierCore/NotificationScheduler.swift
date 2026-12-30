@@ -135,6 +135,13 @@ public struct NotificationScheduler: Sendable, Equatable {
         return promoted
     }
 
+    /// Drops the waiting cursor toasts tried from the settings window (of one case, or all if test is nil).
+    /// Returns the ids of those now visible, which the screen side takes away and reports with finish as usual.
+    public mutating func removeTests(_ test: NotificationTest? = nil) -> [UUID] {
+        cursor.pending.removeAll { $0.request.isTry(of: test) }
+        return cursor.visible.filter { $0.request.isTry(of: test) }.map(\.id)
+    }
+
     /// Empties every lane.
     public mutating func clearAll() {
         banner = Lane()
@@ -170,6 +177,11 @@ public struct NotificationScheduler: Sendable, Equatable {
         if lane.visible.count < lane.capacity {
             lane.visible.append(item)
             return .showNow(item)
+        }
+        if request.test != nil {
+            // The user is waiting to see it, so it takes the next free slot.
+            lane.pending.insert(item, at: 0)
+            return .queued(item, position: 1)
         }
         lane.pending.append(item)
         return .queued(item, position: lane.pending.count)

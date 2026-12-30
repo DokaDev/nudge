@@ -9,17 +9,17 @@ final class SettingsModel {
     /// The same server status text as the first menu line.
     var serverStatus = ""
     var serverFailed = false
-    var doNotDisturb = false
     /// Result of applying the port. isError false on success.
     var portMessage: (text: String, isError: Bool)?
     var applyingPort = false
 
     @ObservationIgnored var applyPort: (UInt16) async -> Result<UInt16, PortChangeError> = { .success($0) }
-    @ObservationIgnored var sendTestBanner: () -> Void = {}
-    @ObservationIgnored var sendTest: (NotificationCoordinator.SettingsTest) -> Void = { _ in }
+    /// Shows one case of "Try it" on screen. Returns why nothing was shown, if so.
+    @ObservationIgnored var sendTest: (NotificationTest) -> String? = { _ in nil }
+    @ObservationIgnored var clearTests: () -> Void = {}
     @ObservationIgnored var relaunch: () -> Void = {}
 
-    /// System notification (the system style in styles) permission status text and button. Shown in the General tab.
+    /// System notification (the system style in styles) permission status text and button. Shown in the General tab and beside its button in "Try it".
     var systemNotification = SystemNotificationPermissionRules.presentation(for: .checking)
     @ObservationIgnored var enableSystemNotifications: () -> Void = {}
     @ObservationIgnored var refreshSystemNotifications: () -> Void = {}
@@ -31,7 +31,7 @@ struct PortChangeError: Error {
 
 /// The window opened by "Settings…" in the menu. Only one window is made and reused.
 /// The height of the settings window tab content. A value at which the window does not exceed the screen even on a laptop.
-/// The combined height of the preview at the top (fixed) and the Form below (scrolling).
+/// The combined height of "Try it" with the preview at the top (fixed) and the Form below (scrolling).
 enum SettingsLayout {
     static let formHeight: CGFloat = 660
     static let generalHeight: CGFloat = 400
@@ -41,7 +41,7 @@ enum SettingsLayout {
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let model: SettingsModel
     private var window: NSWindow?
-    /// The real notification panels of the Appearance tab preview (child windows of the settings window).
+    /// The real notification panel of the Appearance tab preview (a child window of the settings window).
     private let previewPanels = PreviewPanels()
 
     init(model: SettingsModel) {
@@ -166,6 +166,10 @@ struct SettingsView: View {
     @State private var sideEditing = false
     /// The connected screens shown in the "Display" list. Reread when screens are plugged in or unplugged.
     @State private var screens: [ScreenDescriptor] = []
+    /// The case pressed last in "Try it", drawn in the preview.
+    @State private var tried = NotificationTest.done
+    /// Why the case pressed last could not be shown.
+    @State private var tryError: String?
 
     private var effective: EffectiveSettings { store.effective }
 
@@ -203,8 +207,8 @@ struct SettingsView: View {
 
     private var appearancePage: some View {
         VStack(spacing: 0) {
-            // The preview is fixed at the top, outside the scrolling Form. The child panels placed over it need not follow scrolling.
-            previewSection
+            // The preview is fixed at the top, outside the scrolling Form. The child panel placed over it need not follow scrolling.
+            trySection
             Divider()
             Form { appearanceSection }
                 .formStyle(.grouped)
@@ -212,7 +216,14 @@ struct SettingsView: View {
         // A Form inside a TabView does not report its intrinsic height, so the window shrinks to the height of the tab bar (checked on screen, 2026-12-23).
         // Give it a height and let the Form scroll by itself if the content is longer.
         .frame(width: 540, height: SettingsLayout.formHeight)
-        .onAppear { refreshScreens() }
+        .onAppear {
+            refreshScreens()
+            model.refreshSystemNotifications()
+        }
+        // The permission may have been changed in System Settings while this window stayed open.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshSystemNotifications()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
             refreshScreens()
         }
@@ -289,10 +300,10 @@ struct SettingsView: View {
         Section("macOS Notifications") {
             VStack(alignment: .leading, spacing: 6) {
                 LabeledContent {
-                    Button(model.systemNotification.buttonTitle) {
-                        model.enableSystemNotifications()
+                    if let title = model.systemNotification.buttonTitle {
+                        Button(title) { model.enableSystemNotifications() }
+                            .disabled(!model.systemNotification.buttonEnabled)
                     }
-                    .disabled(!model.systemNotification.buttonEnabled)
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Status")
@@ -341,6 +352,26 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         Section {
+            // First, right under the preview that shows it.
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("Card layout", selection: Binding(
+                    get: { effective.cardLayout.value },
+                    set: { store.setCardLayout($0) }
+                )) {
+                    Text("Compact").tag(CardLayout.compact)
+                    Text("Split").tag(CardLayout.split)
+                }
+                .pickerStyle(.menu)
+                .disabled(effective.cardLayout.environmentKey != nil)
+                if let key = effective.cardLayout.environmentKey {
+                    lockedNote(key)
+                } else if let ignored = ignoredPositionValue(SettingsResolver.cardLayoutEnvironmentKey) {
+                    Text("\(SettingsResolver.cardLayoutEnvironmentKey)=\(ignored) is ignored (use compact or split).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             // Placement (decided 2026-12-23: another app's notch widget covered the top centre). Changing it moves visible cards at once too.
             VStack(alignment: .leading, spacing: 6) {
                 Picker("Position", selection: Binding(
@@ -435,25 +466,6 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Picker("Card layout", selection: Binding(
-                    get: { effective.cardLayout.value },
-                    set: { store.setCardLayout($0) }
-                )) {
-                    Text("Compact").tag(CardLayout.compact)
-                    Text("Split").tag(CardLayout.split)
-                }
-                .pickerStyle(.menu)
-                .disabled(effective.cardLayout.environmentKey != nil)
-                if let key = effective.cardLayout.environmentKey {
-                    lockedNote(key)
-                } else if let ignored = ignoredPositionValue(SettingsResolver.cardLayoutEnvironmentKey) {
-                    Text("\(SettingsResolver.cardLayoutEnvironmentKey)=\(ignored) is ignored (use compact or split).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
                 Picker("Background", selection: Binding(
                     get: { effective.background.value },
                     set: { store.setBackground($0) }
@@ -529,54 +541,68 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: Preview
+    // MARK: Try it and preview
 
-    private var previewSection: some View {
+    /// The buttons that show each case on screen, and under them the preview of the case pressed last.
+    private var trySection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Preview").font(.headline)
-            NotificationPreview(panels: previewPanels, key: previewKey)
-                .frame(height: PreviewSamples.stageHeight)
-            Text("The samples are drawn in real notification panels that never become active, the same kind real notifications use, floating over this background. Glass level uses the value Nudge was launched with.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            // Test buttons: banners by kind, beside the mouse separately. Each press is a new notification, so pressing quickly stacks them.
+            HStack {
+                Text("Try it").font(.headline)
+                Spacer()
+                Button("Clear") {
+                    tryError = nil
+                    model.clearTests()
+                }
+                .help("Takes away everything shown from here")
+            }
             VStack(alignment: .leading, spacing: 6) {
+                tryRow([.cursorToast, .done, .failed, .group])
+                tryRow([.question, .choices, .stackedButtons])
                 HStack(spacing: 6) {
-                    Text("Banner").font(.caption).foregroundStyle(.secondary).frame(width: 46, alignment: .leading)
-                    Button("Action") { model.sendTest(.action) }
-                    Button("Failure") { model.sendTest(.failure) }
-                    Button("Done") { model.sendTest(.done) }
-                    Button("Info") { model.sendTest(.info) }
-                }
-                HStack(spacing: 6) {
-                    Text("").frame(width: 46)
-                    Button("Question") { model.sendTest(.question) }
-                    Button("Sticky") { model.sendTest(.sticky) }
-                    Button("Burst ×6") { model.sendTest(.burst) }
-                }
-                HStack(spacing: 6) {
-                    Text("Cursor").font(.caption).foregroundStyle(.secondary).frame(width: 46, alignment: .leading)
-                    Button("Send") { model.sendTest(.cursor) }
-                    Spacer()
-                    if model.doNotDisturb {
-                        Text("Do Not Disturb is on: only questions appear.")
+                    tryButton(.system).disabled(!model.systemNotification.canTry)
+                    if let note = model.systemNotification.tryNote {
+                        Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    if model.systemNotification.action == .showGuide, let title = model.systemNotification.buttonTitle {
+                        Button(title) { model.enableSystemNotifications() }
+                            .buttonStyle(.link)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            .controlSize(.small)
+            Text(tryError ?? "Shows the notification on screen with the settings below, even during Do Not Disturb. Questions expire after 30 seconds. Nothing is kept in Recent or Missed.")
+                .font(.caption)
+                .foregroundStyle(tryError == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                .fixedSize(horizontal: false, vertical: true)
+            NotificationPreview(panels: previewPanels, sample: previewSample)
+                .frame(height: PreviewSamples.stageHeight)
         }
+        .controlSize(.small)
         .padding(.horizontal, 20)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
+        .padding(.vertical, 12)
     }
 
-    /// When this value changes, the preview panels are remade. Background, icon style and card layout are set when the view is made.
-    /// Glass clarity is drawn with the launch value, but they are remade when it changes too.
-    private var previewKey: String {
-        "\(effective.iconStyle.value.rawValue)-\(effective.background.value.rawValue)-\(effective.glassTint.value.storageValue)-\(effective.cardLayout.value.rawValue)"
+    private func tryRow(_ tests: [NotificationTest]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(tests) { tryButton($0) }
+        }
+    }
+
+    private func tryButton(_ test: NotificationTest) -> some View {
+        Button(test.title) {
+            tried = test
+            tryError = model.sendTest(test)
+        }
+    }
+
+    /// Glass clarity is drawn with the launch value, but the preview is remade when it changes too.
+    private var previewSample: PreviewSample {
+        PreviewSample(
+            test: tried,
+            layout: effective.cardLayout.value,
+            look: [effective.iconStyle.value.rawValue, effective.background.value.rawValue, effective.glassTint.value.storageValue,
+                   effective.swipeDirection?.rawValue ?? ""]
+        )
     }
 
     /// If an env var or launch argument set the glass clarity, it cannot be changed in the settings window.
@@ -688,18 +714,33 @@ struct SettingsView: View {
 
 // MARK: - Preview
 
-/// A multicoloured background and the spot where real notification panels are placed over it.
-/// The sample banner and toast are not drawn inside this view. Glass drawn inside the key window looks much clearer than
+/// What the preview shows. When this value changes, the preview panel is remade.
+struct PreviewSample: Equatable {
+    var test: NotificationTest
+    var layout: CardLayout
+    /// The other settings that are read when the view is made.
+    var look: [String]
+}
+
+/// A multicoloured background and the spot where a real notification panel is placed over it.
+/// The sample is not drawn inside this view. Glass drawn inside the key window looks much clearer than
 /// a real notification (a non-key panel), so the preview was false (on screen, 2026-12-23). So the same FloatingPanel as a real notification
 /// is placed over this spot as a child window of the settings window (PreviewPanels).
 struct NotificationPreview: View {
     let panels: PreviewPanels
-    let key: String
+    let sample: PreviewSample
 
     var body: some View {
         ZStack {
             BusyBackground()
-            PreviewAnchor(panels: panels, key: key)
+            PreviewAnchor(panels: panels, sample: sample)
+            if sample.test == .system {
+                Text("macOS draws system notifications itself, so there is no preview.")
+                    .font(.callout)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
@@ -742,64 +783,61 @@ private struct BusyBackground: View {
     }
 }
 
-/// Preview samples and size. The size is measured once, outside SwiftUI updates (when the window is made).
-/// The banner card contains SwiftUI buttons (NSHostingView), so forcing layout during a SwiftUI update
-/// stalls AttributeGraph (SIGABRT confirmed with layoutSubtreeIfNeeded inside sizeThatFits, 2026-12-23).
+/// Preview samples: the same views, filled with the same content, as when the case is shown on screen.
+/// They are made and measured outside SwiftUI updates only. The banner card contains SwiftUI buttons (NSHostingView), so forcing layout
+/// during a SwiftUI update stalls AttributeGraph (SIGABRT confirmed with layoutSubtreeIfNeeded inside sizeThatFits).
 @MainActor
 enum PreviewSamples {
-    private static var bannerHeights: [CardLayout: CGFloat] = [:]
-    private(set) static var toastSize = NSSize(width: 260, height: CursorToastView.height)
-    /// The margin between banner and toast, and above and below.
-    static let gap: CGFloat = 18
-    static let stagePadding: CGFloat = 22
-
-    /// The height of the preview spot. Read after measure(). Room for the taller card layout, so that changing it does not resize the page.
-    static var stageHeight: CGFloat {
-        stagePadding * 2 + (bannerHeights.values.max() ?? 0) + gap + toastSize.height
+    struct Sample {
+        /// The view to put in the panel, and its size.
+        let view: NSView
+        let size: NSSize
+        /// Starts the time left from the beginning. Returns the seconds until it runs out.
+        let restart: () -> TimeInterval?
     }
 
-    static func bannerSize(_ layout: CardLayout) -> NSSize {
-        NSSize(width: BannerCardView.panelWidth, height: bannerHeights[layout] ?? 120)
-    }
+    private static let stagePadding: CGFloat = 14
+    /// The height of the preview spot. Room for the tallest case in the taller card layout, so that changing either does not resize the page.
+    private(set) static var stageHeight: CGFloat = 240
 
+    /// Call when the window is made. The narrowest card is the tallest, as its text wraps first.
     static func measure() {
-        for layout in CardLayout.allCases {
-            let banner = makeBanner(layout)
-            banner.layoutSubtreeIfNeeded()
-            bannerHeights[layout] = ceil(banner.fittingSize.height)
+        let width = NSScreen.screens.map { BannerAreaLayout.cardWidth(screenWidth: $0.visibleFrame.width) }.min() ?? BannerCardView.width
+        let heights = CardLayout.allCases.flatMap { layout in
+            NotificationTest.allCases.compactMap { make($0, layout: layout, width: width)?.size.height }
         }
-        let toast = makeToast()
-        toast.layoutSubtreeIfNeeded()
-        let width = toast.fittingSize.width
-        toastSize = NSSize(width: ceil(min(max(width, 80), CursorToastView.maxWidth)), height: CursorToastView.height)
+        stageHeight = stagePadding * 2 + (heights.max() ?? 0)
     }
 
-    static func makeBanner(_ layout: CardLayout) -> NSView {
-        let card = BannerCardView(layout: layout)
-        card.apply(.single(NotificationItem(
-            request: NotifyRequest(
-                title: "Sample notification",
-                body: "This is an example of a banner.",
-                kind: .action,
-                url: URL(string: "https://example.com"),
-                source: "nudge-settings",
-                ref: "app-1",
-                icon: .nudge
-            ),
-            style: .banner,
-            receivedAt: Date()
-        )))
-        return pinned(card)
-    }
-
-    static func makeToast() -> NSView {
-        let toast = CursorToastView()
-        toast.apply(NotificationItem(
-            request: NotifyRequest(title: "Sample notification", body: "Example", kind: .done, ref: "app-2", icon: .nudge),
-            style: .cursor,
-            receivedAt: Date()
-        ))
-        return pinned(toast)
+    /// nil for a system notification, which macOS draws.
+    static func make(_ test: NotificationTest, layout: CardLayout, width: CGFloat) -> Sample? {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let id = UUID()
+        if test == .cursorToast, let request = test.requests.first {
+            let toast = CursorToastView()
+            toast.apply(NotificationItem(id: id, request: request, style: .cursor, receivedAt: Date()))
+            let view = pinned(toast)
+            view.layoutSubtreeIfNeeded()
+            let size = NSSize(width: ceil(min(max(toast.fittingSize.width, 80), CursorToastView.maxWidth)), height: CursorToastView.height)
+            return Sample(view: view, size: size) {
+                let duration = request.autoDismissInterval(for: .cursor) ?? 0
+                let ring = BoardTimeRing.countdown(cardID: id, startedAt: 0, duration: duration, now: 0)
+                toast.syncRing(ring, kind: request.kind, reduceMotion: reduceMotion)
+                return ring?.remaining
+            }
+        }
+        guard test.previewCard(now: Date(), id: id) != nil else { return nil }
+        let card = BannerCardView(width: width, layout: layout)
+        let restart: () -> TimeInterval? = {
+            guard let (content, ring) = test.previewCard(now: Date(), id: id) else { return nil }
+            card.apply(content.content, timed: ring != nil)
+            card.syncTimeRing(ring, kind: content.kind, reduceMotion: reduceMotion)
+            return ring?.remaining
+        }
+        _ = restart()
+        let view = pinned(card)
+        view.layoutSubtreeIfNeeded()
+        return Sample(view: view, size: NSSize(width: width, height: ceil(card.fittingSize.height)), restart: restart)
     }
 }
 
@@ -874,21 +912,21 @@ final class PreviewAnchorView: NSView {
 
 private struct PreviewAnchor: NSViewRepresentable {
     let panels: PreviewPanels
-    let key: String
+    let sample: PreviewSample
 
     func makeNSView(context: Context) -> PreviewAnchorView {
         let view = PreviewAnchorView()
         view.panels = panels
-        panels.attach(anchor: view, key: key)
+        panels.attach(anchor: view, sample: sample)
         return view
     }
 
     func updateNSView(_ nsView: PreviewAnchorView, context: Context) {
-        panels.setKey(key)
+        panels.setSample(sample)
     }
 }
 
-/// Shows the preview's sample banner and toast in the same FloatingPanel as real notifications.
+/// Shows the preview's sample in the same FloatingPanel as real notifications.
 /// Being a child window (.above) of the settings window, it follows when the window moves, never becomes key (canBecomeKey false),
 /// and does not go through the notification path (NotificationCoordinator), so it is not left in the recent list.
 /// Visible when: the settings window is up and not minimised, and the preview spot is within that window (Appearance tab).
@@ -899,22 +937,25 @@ final class PreviewPanels {
     private var parentShown = false
     /// False during a tab switch and after switching to a tab other than Appearance. Starts out true.
     private var tabAllowed = true
-    private var wantedKey = ""
-    private var builtKey: String?
-    private var banner: FloatingPanel?
-    private var toast: FloatingPanel?
+    private var wanted: PreviewSample?
+    /// What the panel was made for, and the width of its card.
+    private var built: (sample: PreviewSample, width: CGFloat)?
+    private var panel: FloatingPanel?
+    /// Starts the sample's time left again. The timer calls it when the time runs out, so that the preview never ends.
+    private var restart: (() -> TimeInterval?)?
+    private var restartTimer: Timer?
     private var scheduled = false
     private var observers: [NSObjectProtocol] = []
 
-    func attach(anchor: PreviewAnchorView, key: String) {
+    func attach(anchor: PreviewAnchorView, sample: PreviewSample) {
         self.anchor = anchor
-        wantedKey = key
+        wanted = sample
         scheduleUpdate()
     }
 
-    func setKey(_ key: String) {
-        guard key != wantedKey else { return }
-        wantedKey = key
+    func setSample(_ sample: PreviewSample) {
+        guard sample != wanted else { return }
+        wanted = sample
         scheduleUpdate()
     }
 
@@ -950,46 +991,56 @@ final class PreviewPanels {
     }
 
     func removeAll() {
-        for panel in [banner, toast].compactMap({ $0 }) {
+        restartTimer?.invalidate()
+        restartTimer = nil
+        restart = nil
+        if let panel {
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
         }
-        banner = nil
-        toast = nil
-        builtKey = nil
+        panel = nil
+        built = nil
     }
 
     private func update() {
-        guard tabAllowed, let parent, parentShown, parent.isVisible, !parent.isMiniaturized,
+        guard tabAllowed, let parent, parentShown, parent.isVisible, !parent.isMiniaturized, let wanted,
               let anchor, anchor.window === parent, !anchor.isHiddenOrHasHiddenAncestor,
               anchor.bounds.width > 0, anchor.bounds.height > 0
         else {
             removeAll()
             return
         }
-        if builtKey != wantedKey || banner == nil || toast == nil {
+        // The width the banner area gives cards on this screen.
+        let width = BannerAreaLayout.cardWidth(screenWidth: parent.screen?.visibleFrame.width ?? 1440)
+        if built?.sample != wanted || built?.width != width {
             removeAll()
-            let layout = SettingsStore.shared.effective.cardLayout.value
-            banner = makePanel(PreviewSamples.makeBanner(layout), size: PreviewSamples.bannerSize(layout), parent: parent)
-            toast = makePanel(PreviewSamples.makeToast(), size: PreviewSamples.toastSize, parent: parent)
-            builtKey = wantedKey
+            built = (wanted, width)
+            if let sample = PreviewSamples.make(wanted.test, layout: wanted.layout, width: width) {
+                panel = makePanel(sample.view, size: sample.size, parent: parent)
+                restart = sample.restart
+                keepRunning()
+            }
         }
-        guard let banner, let toast else { return }
+        guard let panel else { return }
 
         let stage = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
-        let bannerSize = banner.frame.size
-        let toastSize = toast.frame.size
-        let total = bannerSize.height + PreviewSamples.gap + toastSize.height
-        let top = stage.maxY - max(0, stage.height - total) / 2
-        banner.setFrameOrigin(NSPoint(x: (stage.midX - bannerSize.width / 2).rounded(), y: (top - bannerSize.height).rounded()))
-        toast.setFrameOrigin(NSPoint(x: (stage.midX - toastSize.width / 2).rounded(),
-                                     y: (top - bannerSize.height - PreviewSamples.gap - toastSize.height).rounded()))
+        let size = panel.frame.size
+        panel.setFrameOrigin(NSPoint(x: (stage.midX - size.width / 2).rounded(), y: (stage.midY - size.height / 2).rounded()))
 
-        for panel in [banner, toast] where panel.parent !== parent {
+        if panel.parent !== parent {
             parent.addChildWindow(panel, ordered: .above)
             if !panel.isVisible { panel.orderFront(nil) }
             panel.invalidateShadow()
         }
+    }
+
+    private func keepRunning() {
+        guard let remaining = restart?() else { return }
+        let timer = Timer(timeInterval: remaining, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.keepRunning() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        restartTimer = timer
     }
 
     private func makePanel(_ content: NSView, size: NSSize, parent: NSWindow) -> FloatingPanel {

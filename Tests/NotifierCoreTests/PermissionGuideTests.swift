@@ -8,12 +8,12 @@ struct PermissionGuideTests {
 
     @Test("The settings window text, button name and task are right for each state")
     func presentation() {
-        let cases: [(State, String, String, SystemNotificationSettingsAction)] = [
+        let cases: [(State, String, String?, SystemNotificationSettingsAction)] = [
             (.notRequested, "Not requested", "Allow notifications…", .requestPermission),
-            (.allowed, "Allowed", "Send Test", .sendTest),
-            (.allowedAlerts, "Allowed (alerts)", "Send Test", .sendTest),
-            (.allowedNoBanners, "Allowed (no banners)", "Send Test", .sendTest),
-            (.provisional, "Allowed (delivered quietly)", "Send Test", .sendTest),
+            (.allowed, "Allowed", nil, .none),
+            (.allowedAlerts, "Allowed (alerts)", nil, .none),
+            (.allowedNoBanners, "Allowed (no banners)", nil, .none),
+            (.provisional, "Allowed (delivered quietly)", nil, .none),
             (.denied, "Turned off in System Settings", "Show me how", .showGuide),
             (.unavailable, "Unavailable (not running as Nudge.app)", "Allow notifications…", .none),
             (.checking, "Checking…", "Allow notifications…", .none),
@@ -25,6 +25,21 @@ struct PermissionGuideTests {
             #expect(p.action == action, "\(state)")
             #expect(p.buttonEnabled == (action != .none), "\(state)")
         }
+    }
+
+    @Test("A system notification can be tried when allowed or not asked yet, and whatever keeps it from being seen is explained")
+    func trying() {
+        for state in [State.allowed, .allowedAlerts, .allowedNoBanners, .provisional, .notRequested] {
+            #expect(SystemNotificationPermissionRules.presentation(for: state).canTry, "\(state)")
+        }
+        for state in [State.unavailable, .checking, .denied] {
+            #expect(!SystemNotificationPermissionRules.presentation(for: state).canTry, "\(state)")
+        }
+        for state in [State.unavailable, .checking, .denied, .notRequested, .allowedNoBanners, .provisional] {
+            #expect(SystemNotificationPermissionRules.presentation(for: state).tryNote != nil, "\(state)")
+        }
+        #expect(SystemNotificationPermissionRules.presentation(for: .allowed).tryNote == nil)
+        #expect(SystemNotificationPermissionRules.presentation(for: .allowedAlerts).tryNote == nil)
     }
 
     @Test("Only permitted states are isGranted")

@@ -33,22 +33,25 @@ public enum SystemNotificationPermissionState: Sendable, Equatable {
 
 /// What to do when the settings window button is pressed.
 public enum SystemNotificationSettingsAction: Sendable, Equatable {
-    /// Cannot be pressed (no bundle, still reading).
+    /// Nothing to do (no bundle, still reading, already allowed).
     case none
     /// Show the macOS permission prompt. If refused, carry on to the guide.
     case requestPermission
     /// Open Nudge's notification pane in System Settings and show the guide card.
     case showGuide
-    /// Send one test notification.
-    case sendTest
 }
 
-/// What the "macOS Notifications" row of the settings window shows.
+/// What the settings window says about system notifications: the "macOS Notifications" row, and the note beside the System notification button of "Try it".
 public struct SystemNotificationSettingsPresentation: Sendable, Equatable {
     public var statusText: String
     public var detailText: String?
-    public var buttonTitle: String
+    /// nil once allowed, as there is nothing left to ask for.
+    public var buttonTitle: String?
     public var action: SystemNotificationSettingsAction
+    /// Whether a system notification can be tried.
+    public var canTry: Bool
+    /// Why it cannot be tried, or why it may not be seen on screen. nil if it simply appears.
+    public var tryNote: String?
 
     public var buttonEnabled: Bool { action != .none }
 }
@@ -60,33 +63,39 @@ public enum SystemNotificationPermissionRules {
         case .unavailable:
             return .init(statusText: "Unavailable (not running as Nudge.app)",
                          detailText: "Run Nudge.app to use macOS notifications.",
-                         buttonTitle: "Allow notifications…", action: .none)
+                         buttonTitle: "Allow notifications…", action: .none,
+                         canTry: false, tryNote: "Only available in Nudge.app.")
         case .checking:
             return .init(statusText: "Checking…", detailText: nil,
-                         buttonTitle: "Allow notifications…", action: .none)
+                         buttonTitle: "Allow notifications…", action: .none,
+                         canTry: false, tryNote: "Checking permission…")
         case .notRequested:
             return .init(statusText: "Not requested",
                          detailText: "macOS asks once. If you say no, Nudge shows where to turn it on.",
-                         buttonTitle: "Allow notifications…", action: .requestPermission)
+                         buttonTitle: "Allow notifications…", action: .requestPermission,
+                         canTry: true, tryNote: "macOS asks for permission first.")
         case .denied:
             return .init(statusText: "Turned off in System Settings",
                          detailText: "Nudge opens System Settings > Notifications > Nudge and shows what to switch on.",
-                         buttonTitle: "Show me how", action: .showGuide)
+                         buttonTitle: "Show me how", action: .showGuide,
+                         canTry: false, tryNote: "Turned off in System Settings.")
         case .allowed:
             return .init(statusText: "Allowed",
                          detailText: "Banners go away on their own. For alerts that stay, choose Alerts in System Settings.",
-                         buttonTitle: "Send Test", action: .sendTest)
+                         buttonTitle: nil, action: .none, canTry: true, tryNote: nil)
         case .allowedNoBanners:
             return .init(statusText: "Allowed (no banners)",
                          detailText: "Notifications only collect in Notification Centre. To see them on screen, choose Banners or Alerts in System Settings.",
-                         buttonTitle: "Send Test", action: .sendTest)
+                         buttonTitle: nil, action: .none,
+                         canTry: true, tryNote: "Banners are off, so it only appears in Notification Centre.")
         case .allowedAlerts:
             return .init(statusText: "Allowed (alerts)", detailText: nil,
-                         buttonTitle: "Send Test", action: .sendTest)
+                         buttonTitle: nil, action: .none, canTry: true, tryNote: nil)
         case .provisional:
             return .init(statusText: "Allowed (delivered quietly)",
                          detailText: "Notifications go to Notification Centre without a banner.",
-                         buttonTitle: "Send Test", action: .sendTest)
+                         buttonTitle: nil, action: .none,
+                         canTry: true, tryNote: "Delivered quietly, so it only appears in Notification Centre.")
         }
     }
 

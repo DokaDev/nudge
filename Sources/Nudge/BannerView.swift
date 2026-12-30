@@ -10,7 +10,6 @@ final class BannerCardView: NSView {
     let width: CGFloat
     /// The room for the close button (ⓧ) to overhang the card corner. The panel is larger than the card by this much on all sides.
     static let outerMargin: CGFloat = 0
-    static var panelWidth: CGFloat { width + outerMargin * 2 }
     static let cornerRadius: CGFloat = 22
     private static let compactIconSize: CGFloat = 38
     private static let splitIconSize: CGFloat = 28

@@ -117,6 +117,8 @@ public struct NotifyRequest: Sendable, Equatable {
     public static let hostMaxLength = 64
     /// Buttons and expiry if it is a question. nil for an ordinary notification (added 2026-12-23).
     public var question: QuestionSpec?
+    /// The case being tried from the settings window. Only set inside the app, never by a sender.
+    public internal(set) var test: NotificationTest?
 
     public init(
         title: String,

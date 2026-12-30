@@ -274,9 +274,20 @@ public struct BoardCard: Sendable, Equatable, Identifiable {
         }
     }
 
-    public var priority: Int { kind.feedPriority }
+    /// The case being tried from the settings window. nil for a received notification.
+    public var test: NotificationTest? {
+        switch content {
+        case .single(let item): return item.request.test
+        case .group(let group): return group.members.first?.request.test
+        case .question(let question): return question.item.request.test
+        }
+    }
+
+    /// A card tried from the settings window goes in front of everything, the latest first, as the user is waiting to see it.
+    public var priority: Int { test == nil ? kind.feedPriority : .max }
 
     public var order: NotifyOrder {
+        if test != nil { return .lifo }
         switch content {
         case .single(let item): return item.request.resolvedOrder
         case .group(let group): return group.worstKind.defaultOrder
@@ -293,8 +304,9 @@ public struct BoardCard: Sendable, Equatable, Identifiable {
         }
     }
 
-    /// Whether the card goes to Missed if missed. action or failure, or a group containing such a notification.
+    /// Whether the card goes to Missed if missed. action or failure, or a group containing such a notification. Never one tried from the settings window.
     public var isMissable: Bool {
+        if test != nil { return false }
         switch content {
         case .single(let item): return item.request.kind.countsAsMissable
         case .group(let group): return group.members.contains { $0.request.kind.countsAsMissable }
@@ -670,6 +682,14 @@ public struct BannerBoard: Sendable, Equatable {
         leave(card, reason: .user)
         if decide.count <= config.decideExpandedMax { decideShowsAll = false }
         return card
+    }
+
+    /// Takes away the cards tried from the settings window: those of one case, or all of them if test is nil. Returns the cards taken away.
+    @discardableResult
+    public mutating func removeTests(_ test: NotificationTest? = nil, now: TimeInterval) -> [BoardCard] {
+        (decide + feed + held)
+            .filter { $0.test != nil && (test == nil || $0.test == test) }
+            .compactMap { dismiss(cardID: $0.id, now: now) }
     }
 
     /// The mouse moved over (true) or left (false) the feed pile.

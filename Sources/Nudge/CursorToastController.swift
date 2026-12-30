@@ -407,7 +407,8 @@ final class CursorToastController {
         entry.view.syncRing(ring, kind: entry.item.request.kind, reduceMotion: reduceMotion)
     }
 
-    private func expire(id: UUID) {
+    /// Its time is up, or it is being taken away early.
+    func expire(id: UUID) {
         guard let index = entries.firstIndex(where: { $0.item.id == id }) else { return }
         remove(at: index)
         onFinished?(id)

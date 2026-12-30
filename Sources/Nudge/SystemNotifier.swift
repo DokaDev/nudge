@@ -59,7 +59,6 @@ protocol SystemNotifying: AnyObject {
     func remove(identifier: String)
     func refreshAuthorization()
     /// The settings window button. If not yet asked, asks; if denied or off, opens the Nudge notification screen in System Settings and shows the guide card.
-    /// If on, sends a test notification.
     func requestAuthorizationFromSettings()
     /// When a system request was turned into a banner because permission is already off. The first time in this run, guide to System Settings.
     func offerPermissionGuideIfNeeded()
@@ -152,12 +151,6 @@ final class UserNotificationCenterNotifier: NSObject, SystemNotifying {
 
     func requestAuthorizationFromSettings() {
         switch SystemNotificationPermissionRules.presentation(for: permissionState).action {
-        case .sendTest:
-            // If already on, send one test notification to confirm.
-            deliver(NotifyRequest(title: "Nudge", body: "macOS notifications are enabled.", kind: .info,
-                                  source: "nudge-settings", styles: [.system]), id: UUID()) {
-                Log.error("Could not send the test system notification")
-            }
         case .showGuide:
             showGuide()
         case .requestPermission:
@@ -174,7 +167,7 @@ final class UserNotificationCenterNotifier: NSObject, SystemNotifying {
                 }
             }
         case .none:
-            // If still reading, read again (the button is disabled).
+            // If still reading, read again (there is no button to press).
             refreshAuthorization()
         }
     }
