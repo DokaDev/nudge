@@ -108,6 +108,7 @@ final class CardTimeView: NSStackView {
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.attributedStringValue = CardText.attributed([(time.number, true), (" " + CardTime.suffix, false)],
                                                           strongColour: time.isUrgent ? urgentColour : .labelColor)
+        label.cell?.setAccessibilityValue(time.spoken)
         isHidden = false
     }
 
@@ -115,6 +116,7 @@ final class CardTimeView: NSStackView {
         // An outcome can carry a long button label, so unlike the time it may be truncated.
         label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         label.attributedStringValue = CardText.attributed([(outcome, true)])
+        label.cell?.setAccessibilityValue(outcome)
         ring.clear()
         isHidden = false
     }

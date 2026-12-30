@@ -148,27 +148,39 @@ public struct QuestionCard: Sendable, Equatable {
 
 /// Numbers for the time ring at the card's top right. The ring's arc length is fraction (remaining time / initial time).
 public struct BoardTimeRing: Sendable, Equatable {
-    /// The number beside the ring. "3h" above 1 hour, "12m" above 10 minutes, otherwise "9:05".
-    /// Always rounded up, so a 24-hour question starts at "24h" and stays there until 23 hours are left, and a value never reaches 0 early.
+    /// The number beside the ring: "24h" down to 10 hours, then "9h 59m", then "59m", and from 10 minutes "10:00".
+    /// Always rounded up to the smallest unit shown, so a 24-hour question starts at "24h" and stays there until 23 hours are left.
     public static func label(remaining: TimeInterval) -> String {
-        let left = wholeSeconds(remaining)
-        if left > 3600 { return "\((left + 3599) / 3600)h" }
-        if left > 600 { return "\((left + 59) / 60)m" }
-        return String(format: "%d:%02d", left / 60, left % 60)
+        let (shown, unit) = shownSeconds(remaining)
+        let hours = shown / 3600, minutes = shown % 3600 / 60
+        if unit == 1 { return String(format: "%d:%02d", shown / 60, shown % 60) }
+        if hours == 0 { return "\(minutes)m" }
+        return minutes == 0 ? "\(hours)h" : "\(hours)h \(minutes)m"
+    }
+
+    /// The same value in words, for VoiceOver: "9 hours 59 minutes", "1 minute 5 seconds".
+    public static func spokenLabel(remaining: TimeInterval) -> String {
+        let (shown, _) = shownSeconds(remaining)
+        let parts = [(shown / 3600, "hour"), (shown % 3600 / 60, "minute"), (shown % 60, "second")].filter { $0.0 > 0 }
+        guard !parts.isEmpty else { return "0 seconds" }
+        return parts.map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }.joined(separator: " ")
     }
 
     /// Seconds from now until label next gives a different text while time is running. nil once nothing is left.
     public static func labelChange(remaining: TimeInterval) -> TimeInterval? {
-        let left = wholeSeconds(remaining)
-        guard left > 0 else { return nil }
-        let unit = left > 3600 ? 3600 : left > 600 ? 60 : 1
+        let (shown, unit) = shownSeconds(remaining)
+        guard shown > 0 else { return nil }
         // The text holds until the remaining time comes down to the next lower multiple of its unit.
-        return max(0, remaining - TimeInterval((left - 1) / unit * unit))
+        return max(0, remaining - TimeInterval(shown - unit))
     }
 
-    /// Rounded up. A timer aimed at a whole second may see a tiny remainder above it, which must not count as another second.
-    private static func wholeSeconds(_ remaining: TimeInterval) -> Int {
-        max(0, Int((remaining - 0.001).rounded(.up)))
+    /// The remaining time rounded up to a multiple of the smallest unit shown at that point (an hour, a minute or a second), and that unit.
+    /// Each limit is itself a multiple of the larger unit, so the value never jumps or goes back up on crossing it.
+    private static func shownSeconds(_ remaining: TimeInterval) -> (shown: Int, unit: Int) {
+        // A timer aimed at a whole second may see a tiny remainder above it, which must not count as another second.
+        let left = max(0, Int((remaining - 0.001).rounded(.up)))
+        let unit = left > 36_000 ? 3600 : left > 600 ? 60 : 1
+        return ((left + unit - 1) / unit * unit, unit)
     }
 
     public var cardID: UUID

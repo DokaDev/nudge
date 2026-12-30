@@ -51,7 +51,9 @@ struct CardContentTests {
 
     @Test("Rounded up at every boundary: a new 24-hour question stays at 24h until 23 hours are left", arguments: [
         (86_400, "24h", 3_600), (86_399, "24h", 3_599), (82_800.5, "24h", 0.5), (82_800, "23h", 3_600),
-        (7_200, "2h", 3_600), (3_601, "2h", 1), (3_600, "60m", 60), (3_540.25, "60m", 0.25), (3_540, "59m", 60),
+        (36_001, "11h", 1), (36_000, "10h", 60), (35_999, "10h", 59), (35_940, "9h 59m", 60), (35_939, "9h 59m", 59),
+        (7_201, "2h 1m", 1), (7_200, "2h", 60), (7_140, "1h 59m", 60), (3_661, "1h 2m", 1), (3_660, "1h 1m", 60),
+        (3_601, "1h 1m", 1), (3_600, "1h", 60), (3_540.25, "1h", 0.25), (3_540, "59m", 60),
         (601, "11m", 1), (600, "10:00", 1), (599.4, "10:00", 0.4), (60, "1:00", 1), (59, "0:59", 1), (1, "0:01", 1), (0.2, "0:01", 0.2),
     ] as [(TimeInterval, String, TimeInterval)])
     func timeBoundaries(remaining: TimeInterval, number: String, changesIn: TimeInterval) throws {
@@ -62,6 +64,40 @@ struct CardContentTests {
         // Just before the change the text is still the same, and at the change it is different.
         #expect(CardTime(remaining: remaining - change + 0.01).number == number)
         #expect(CardTime(remaining: remaining - change).number != number)
+    }
+
+    @Test("From 25 hours to the end the text only goes down, one unit at a time, and never says less than is left")
+    func timeNeverJumps() throws {
+        /// Seconds written in a text such as "9h 59m" or "9:05".
+        func seconds(_ text: String) -> Int {
+            if text.contains(":") {
+                let parts = text.split(separator: ":").compactMap { Int($0) }
+                return parts[0] * 60 + parts[1]
+            }
+            return text.split(separator: " ").reduce(0) { $0 + (Int($1.dropLast()) ?? 0) * ($1.hasSuffix("h") ? 3_600 : 60) }
+        }
+        var remaining: TimeInterval = 90_000
+        var shown = seconds(CardTime(remaining: remaining).number)
+        var steps = 0
+        while let change = CardTime(remaining: remaining).changesIn {
+            remaining -= change
+            let next = seconds(CardTime(remaining: remaining).number)
+            #expect(shown - next == (shown > 36_000 ? 3_600 : shown > 600 ? 60 : 1))
+            #expect(Double(next) >= remaining)
+            shown = next
+            steps += 1
+        }
+        #expect(shown == 0)
+        // 15 hours one by one, then 590 minutes, then 600 seconds.
+        #expect(steps == 15 + 590 + 600)
+    }
+
+    @Test("VoiceOver gets whole words", arguments: [
+        (86_400, "24 hours left"), (35_940, "9 hours 59 minutes left"), (3_660, "1 hour 1 minute left"), (3_600, "1 hour left"),
+        (600, "10 minutes left"), (65, "1 minute 5 seconds left"), (1, "1 second left"), (0, "0 seconds left"),
+    ] as [(TimeInterval, String)])
+    func spokenTime(remaining: TimeInterval, spoken: String) {
+        #expect(CardTime(remaining: remaining).spoken == spoken)
     }
 
     @Test("Nothing left needs no further change, and a tiny remainder does not count as another second")

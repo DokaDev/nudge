@@ -486,7 +486,7 @@ struct BoardQuestionTests {
         #expect(live.timeLeft(now: live.expiresAt.addingTimeInterval(-30))?.text == "0:30 left")
         #expect(BoardTimeRing.label(remaining: 30) == "0:30")
         #expect(BoardTimeRing.label(remaining: 660) == "11m")
-        #expect(BoardTimeRing.label(remaining: 7300) == "3h")
+        #expect(BoardTimeRing.label(remaining: 7300) == "2h 2m")
         let v17 = board.setQuestionPhase(id: id, .expired, now: 1)
         #expect(v17)
         #expect(board.card(id: id)?.question?.isLive == false)

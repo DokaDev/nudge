@@ -55,7 +55,7 @@ public struct CardField: Sendable, Equatable {
     }
 }
 
-/// The time left as written beside the ring: "24h left", "2:00 left", "0:08 left".
+/// The time left as written beside the ring: "24h left", "1h 1m left", "0:08 left".
 public struct CardTime: Sendable, Equatable {
     /// The part that stands out.
     public let number: String
@@ -66,9 +66,12 @@ public struct CardTime: Sendable, Equatable {
 
     public static let suffix = "left"
     public var text: String { "\(number) \(Self.suffix)" }
+    /// What VoiceOver reads, as "9h 59m" would come out as letters.
+    public let spoken: String
 
     public init(remaining: TimeInterval) {
         number = BoardTimeRing.label(remaining: remaining)
+        spoken = "\(BoardTimeRing.spokenLabel(remaining: remaining)) \(Self.suffix)"
         // The same allowance as in the number, so that "0:10" and its colour arrive together.
         isUrgent = remaining <= 10.001
         changesIn = BoardTimeRing.labelChange(remaining: remaining)
