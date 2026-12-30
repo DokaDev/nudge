@@ -2,62 +2,129 @@ import AppKit
 import NotifierCore
 import SwiftUI
 
-/// The button row at the bottom right of a banner: [Close] [Open]. As macOS dialogs do, the default action (Open) is furthest right.
+/// The buttons of a banner card, whether Close and Open or a question's own, in the order given (default action furthest right).
 /// The panel does not take focus, so AppKit buttons would be drawn in inactive colours; draw them in SwiftUI
-/// and fix controlActiveState to .key to get the active colours (decided 2026-10-06).
-struct BannerButtonBar: View {
-    var showOpen: Bool
-    var onClose: () -> Void
-    var onOpen: () -> Void
+/// and fix controlActiveState to .key to get the active colours.
+/// A question's buttons are disabled for 500ms after first appearing, to prevent accidental presses (the card decides enabled).
+struct CardButtonBar: View, Equatable {
+    enum Shape: Equatable {
+        /// Capsules at the right-hand end.
+        case capsules(stacked: Bool)
+        /// Cells across the whole width of the card.
+        case cells(stacked: Bool)
+    }
+
+    var buttons: [QuestionButton]
+    var shape: Shape
+    var enabled: Bool
+    var onPress: (String) -> Void
+
+    nonisolated static func == (a: CardButtonBar, b: CardButtonBar) -> Bool {
+        a.buttons == b.buttons && a.shape == b.shape && a.enabled == b.enabled
+    }
+
+    static let cellHeight: CGFloat = 37
+
+    /// The height of the cells, with the line above each row.
+    static func cellsHeight(count: Int, stacked: Bool) -> CGFloat {
+        (cellHeight + 1) * CGFloat(stacked ? count : 1)
+    }
+
+    private static let cellPadding: CGFloat = 12
+    private static let capsulePadding: CGFloat = 14
+    private static let capsuleSpacing: CGFloat = 8
+
+    /// The shape for these buttons in this layout, stacked if they do not fit side by side across width.
+    /// Measured here rather than left to ViewThatFits, whose hosting view reports the height of the row even when it draws the stack.
+    static func shape(for buttons: [QuestionButton], layout: CardLayout, width: CGFloat) -> Shape {
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        let labels = buttons.map { ceil(($0.label as NSString).size(withAttributes: [.font: font]).width) }
+        switch layout {
+        case .compact:
+            let total = labels.reduce(0) { $0 + $1 + capsulePadding * 2 } + capsuleSpacing * CGFloat(max(0, labels.count - 1))
+            return .capsules(stacked: total > width)
+        case .split:
+            // Side by side, all cells are equally wide, so the longest label decides.
+            return .cells(stacked: (labels.max() ?? 0) + cellPadding * 2 > width / CGFloat(max(1, labels.count)))
+        }
+    }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Spacer(minLength: 0)
-            closeButton
-            if showOpen { openButton }
+        Group {
+            switch shape {
+            case .capsules(let stacked): capsules(stacked: stacked)
+            case .cells(let stacked): cells(stacked: stacked)
+            }
         }
-        .controlSize(.regular)
-        // Glass buttons are drawn larger than their frame, so leave some room above and below.
-        .padding(.vertical, 5)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
         .environment(\.controlActiveState, .key)
         .environment(\.appearsActive, true)
     }
 
-    @ViewBuilder private var closeButton: some View {
-        if #available(macOS 26.0, *) {
-            Button(action: onClose) { pill("Close", primary: false) }.buttonStyle(.plain)
-        } else {
-            Button("Close", action: onClose).buttonStyle(.bordered)
+    private func capsules(stacked: Bool) -> some View {
+        let column = stacked ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 6)) : AnyLayout(HStackLayout(spacing: Self.capsuleSpacing))
+        return column {
+            // Stacked, a label wider than the card on its own is truncated.
+            ForEach(stacked ? buttons.reversed() : buttons, id: \.id) { capsule($0).fixedSize(horizontal: !stacked, vertical: true) }
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .controlSize(.regular)
+        // Glass buttons are drawn larger than their frame, so leave some room above and below.
+        .padding(.vertical, 5)
     }
 
-    @ViewBuilder private var openButton: some View {
-        if #available(macOS 26.0, *) {
-            Button(action: onOpen) {
-                Text("Open")
-                    .font(.system(size: NSFont.systemFontSize, weight: .semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
+    private func cells(stacked: Bool) -> some View {
+        // Stacked, the default goes on top, as with capsules.
+        let ordered = stacked ? buttons.reversed() : buttons
+        let row = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return VStack(spacing: 0) {
+            line.frame(height: 1)
+            row {
+                ForEach(Array(ordered.enumerated()), id: \.element.id) { index, button in
+                    if index > 0 {
+                        line.frame(width: stacked ? nil : 1, height: stacked ? 1 : nil)
+                    }
+                    cell(button)
+                }
             }
-            .buttonStyle(AccentCapsuleStyle())
-        } else {
-            Button("Open", action: onOpen).buttonStyle(.borderedProminent)
         }
     }
-}
 
-extension BannerButtonBar {
-    /// The system Liquid Glass capsule. The prominent button tints the glass itself with the accent colour.
-    /// This is because this menu bar app is never activated, so .glassProminent would be drawn an inactive grey.
-    @available(macOS 26.0, *)
-    func pill(_ title: String, primary: Bool) -> some View {
-        Text(title)
-            .font(.system(size: NSFont.systemFontSize, weight: primary ? .semibold : .regular))
-            .foregroundStyle(primary ? Color.white : Color.primary)
-            .padding(.horizontal, 14)
+    private var line: some View { Color(nsColor: .separatorColor) }
+
+    private func cell(_ button: QuestionButton) -> some View {
+        Button { onPress(button.id) } label: {
+            Text(button.label)
+                .font(.system(size: NSFont.systemFontSize, weight: button.role == .default ? .semibold : .regular))
+                .lineLimit(1)
+                .padding(.horizontal, Self.cellPadding)
+        }
+        .buttonStyle(CellStyle(role: button.role))
+        .accessibilityLabel(button.label)
+    }
+
+    @ViewBuilder private func capsule(_ button: QuestionButton) -> some View {
+        let label = Text(button.label)
+            .font(.system(size: NSFont.systemFontSize, weight: button.role == .default ? .semibold : .regular))
+            .lineLimit(1)
+            .padding(.horizontal, Self.capsulePadding)
             .padding(.vertical, 6)
-            .contentShape(Capsule())
-            .glassEffect(primary ? .regular.tint(Color(nsColor: .controlAccentColor)).interactive() : .regular.interactive(), in: Capsule())
+        switch button.role {
+        case .default:
+            Button { onPress(button.id) } label: { label }
+                .buttonStyle(AccentCapsuleStyle())
+                .accessibilityLabel(button.label)
+        case .destructive, .cancel, nil:
+            Button { onPress(button.id) } label: {
+                label
+                    .foregroundStyle(button.role == .destructive ? Color.red : Color.primary)
+                    .contentShape(Capsule())
+                    .glassEffect(.regular.interactive(), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(button.label)
+        }
     }
 }
 
@@ -82,77 +149,16 @@ struct AccentCapsuleStyle: ButtonStyle {
     }
 }
 
-/// The button row on a question card. The default role is a prominent button, destructive is red text.
-/// As macOS does, the cancel role goes on the left and the default role furthest right. If they do not fit across, they stack vertically.
-/// Disabled for 500ms after first appearing, to prevent accidental presses (the card decides enabled).
-struct QuestionButtonBar: View {
-    var buttons: [QuestionButton]
-    var enabled: Bool
-    var onAnswer: (String) -> Void
+/// A cell that fills its share of the bottom of the card. The card's rounded corners clip it.
+private struct CellStyle: ButtonStyle {
+    let role: QuestionButtonRole?
 
-    /// Drawing order: cancel, normal and destructive (in the order received), default.
-    static func displayOrder(_ buttons: [QuestionButton]) -> [QuestionButton] {
-        let rank: (QuestionButton) -> Int = { button in
-            switch button.role {
-            case .cancel: return 0
-            case .default: return 2
-            case .destructive, nil: return 1
-            }
-        }
-        return buttons.enumerated().sorted { a, b in
-            let ra = rank(a.element), rb = rank(b.element)
-            return ra != rb ? ra < rb : a.offset < b.offset
-        }.map(\.element)
-    }
-
-    var body: some View {
-        let ordered = Self.displayOrder(buttons)
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                ForEach(ordered, id: \.id) { button($0) }
-            }
-            VStack(alignment: .trailing, spacing: 6) {
-                ForEach(ordered.reversed(), id: \.id) { button($0) }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .controlSize(.regular)
-        .padding(.vertical, 5)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.5)
-        .environment(\.controlActiveState, .key)
-        .environment(\.appearsActive, true)
-    }
-
-    @ViewBuilder private func button(_ button: QuestionButton) -> some View {
-        let action = { onAnswer(button.id) }
-        switch button.role {
-        case .default:
-            Button(action: action) {
-                Text(button.label)
-                    .font(.system(size: NSFont.systemFontSize, weight: .semibold))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-            }
-            .buttonStyle(AccentCapsuleStyle())
-            .accessibilityLabel(button.label)
-        case .destructive, .cancel, nil:
-            Button(action: action) {
-                Text(button.label)
-                    .font(.system(size: NSFont.systemFontSize, weight: .regular))
-                    .foregroundStyle(button.role == .destructive ? Color.red : Color.primary)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .contentShape(Capsule())
-                    .glassEffect(.regular.interactive(), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(button.label)
-        }
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(role == .default ? Color.white : role == .destructive ? Color.red : Color.primary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(role == .default ? AccentCapsuleStyle.accent : Color.primary.opacity(0.08))
+            .overlay(Color.black.opacity(configuration.isPressed ? 0.18 : 0))
+            .contentShape(Rectangle())
     }
 }

@@ -224,6 +224,29 @@ struct SettingsResolverTests {
         for value in SwipeDismissal.allCases { #expect(SwipeDismissal.parse(value.rawValue) == value) }
     }
 
+    @Test("Card layout: NUDGE_CARD_LAYOUT > saved value > default compact; unknown values are skipped and become warning targets")
+    func cardLayoutPrecedence() {
+        #expect(SettingsResolver.cardLayout(environment: [:], saved: nil) == ResolvedSetting(value: .compact, source: .defaultValue))
+        #expect(SettingsResolver.cardLayout(environment: [:], saved: .split) == ResolvedSetting(value: .split, source: .saved))
+        let env = SettingsResolver.cardLayout(environment: ["NUDGE_CARD_LAYOUT": " Split "], saved: .compact)
+        #expect(env == ResolvedSetting(value: .split, source: .environment("NUDGE_CARD_LAYOUT")))
+        #expect(env.environmentKey == "NUDGE_CARD_LAYOUT")
+        #expect(SettingsResolver.cardLayout(environment: ["NUDGE_CARD_LAYOUT": "wide"], saved: .split)
+                == ResolvedSetting(value: .split, source: .saved))
+        #expect(SettingsResolver.cardLayout(environment: ["NUDGE_CARD_LAYOUT": " "], saved: nil)
+                == ResolvedSetting(value: .compact, source: .defaultValue))
+        for value in CardLayout.allCases { #expect(CardLayout.parse(value.rawValue) == value) }
+
+        let ignored = SettingsResolver.ignoredPositionValues(environment: ["NUDGE_CARD_LAYOUT": "wide"])
+        #expect(ignored.map(\.key) == ["NUDGE_CARD_LAYOUT"])
+        #expect(ignored.map(\.value) == ["wide"])
+        #expect(SettingsResolver.ignoredPositionValues(environment: ["NUDGE_CARD_LAYOUT": "COMPACT"]).isEmpty)
+        #expect(SettingsResolver.ignoredPositionValues(environment: ["NUDGE_CARD_LAYOUT": ""]).isEmpty)
+
+        let effective = SettingsResolver.resolve(environment: [:], saved: SavedSettings(cardLayout: .split))
+        #expect(effective.cardLayout == ResolvedSetting(value: .split, source: .saved))
+    }
+
     @Test("Swipe direction: Auto is right for top centre and top right, left for top left. A set direction is independent of position, Off has none")
     func swipeDirectionResolution() {
         #expect(SwipeDismissal.auto.direction(for: .topCentre) == .right)
@@ -283,7 +306,8 @@ struct SavedSettingsTests {
     func roundTrip() {
         let original = SavedSettings(port: 50000, iconStyle: .symbol, background: .blur, glassTint: .amount(0.25),
                                      position: .topRight, topOffset: 120, sideOffset: -40, swipe: .up,
-                                     display: .all)
+                                     display: .all, cardLayout: .split)
+        #expect(original.storage["cardLayout"] as? String == "split")
         var store: [String: Any] = [:]
         for (key, value) in original.storage {
             if let value { store[key] = value }
@@ -294,8 +318,8 @@ struct SavedSettingsTests {
     @Test("Unsaved fields are removed")
     func emptyStorage() {
         let storage = SavedSettings().storage
-        // 10 fields: port, icon, background, glass clarity, position, top offset, side offset, swipe, display, display name.
-        #expect(storage.count == 10)
+        // 11 fields: port, icon, background, glass clarity, position, top offset, side offset, swipe, display, display name, card layout.
+        #expect(storage.count == 11)
         #expect(storage.values.allSatisfy { $0 == nil })
         #expect(SavedSettings(lookup: { _ in nil }) == SavedSettings())
     }
@@ -311,6 +335,7 @@ struct SavedSettingsTests {
             "topOffset": 301,
             "sideOffset": -301,
             "swipe": "down",
+            "cardLayout": "wide",
         ]
         #expect(SavedSettings(lookup: { store[$0] }) == SavedSettings())
         let big: [String: Any] = ["port": 70000]

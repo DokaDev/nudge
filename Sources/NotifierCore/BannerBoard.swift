@@ -130,34 +130,24 @@ public struct QuestionCard: Sendable, Equatable {
         return BoardTimeRing(cardID: item.id, remaining: max(0, expiresAt.timeIntervalSince(now)), total: total, isRunning: true)
     }
 
-    /// Status line at the foot of the card: the sender (with host if remote), seconds remaining from 60 seconds before expiry, or the result once finished.
-    /// Remaining time for the card's top-right corner. Open questions only. "3h" at 1 hour or more, "12m" at 10 minutes or more, otherwise "9:05".
-    /// If the whole expiry window is 1 minute or less, only the ring is shown, without a number (BoardTimeRing.showsNumber).
-    public func remainingLabel(now: Date) -> String? {
-        guard case .open = phase, expiresAt.timeIntervalSince(item.receivedAt) > BoardTimeRing.numberThreshold else { return nil }
-        return BoardTimeRing.label(remaining: expiresAt.timeIntervalSince(now))
+    /// The time left, for the text beside the ring. Open questions only.
+    public func timeLeft(now: Date) -> CardTime? {
+        timeRing(now: now).map { CardTime(remaining: $0.remaining) }
     }
 
-    public func statusLine(now: Date) -> String {
-        let request = item.request
-        var origin = request.source ?? "Question"
-        if let host = request.host, host.lowercased() != "local" { origin += " @ \(host)" }
+    /// How a finished question ended, shown where the time left was. nil while it is open.
+    public var outcome: String? {
         switch phase {
-        case .open:
-            // Remaining time is shown separately in the card's top-right corner (remainingLabel), not on the status line (decided 2026-12-23).
-            return origin
+        case .open: return nil
         case .expired: return "Expired"
         case .withdrawn: return "Answered elsewhere"
-        case .readOnly(let outcome): return "\(origin), \(outcome)"
+        case .readOnly(let outcome): return outcome
         }
     }
 }
 
 /// Numbers for the time ring at the card's top right. The ring's arc length is fraction (remaining time / initial time).
 public struct BoardTimeRing: Sendable, Equatable {
-    /// Decided 2026-12-24: only cards with a total time longer than this show the remaining time as a number beside the ring. Short cards have the ring only.
-    public static let numberThreshold: TimeInterval = 60
-
     /// The number beside the ring. "3h" at 1 hour or more, "12m" at 10 minutes or more, otherwise "9:05".
     public static func label(remaining: TimeInterval) -> String {
         let left = max(0, Int(remaining.rounded(.up)))
@@ -165,9 +155,6 @@ public struct BoardTimeRing: Sendable, Equatable {
         if left >= 600 { return "\(left / 60)m" }
         return String(format: "%d:%02d", left / 60, left % 60)
     }
-
-    /// Whether to put a number beside this ring.
-    public var showsNumber: Bool { total > Self.numberThreshold }
 
     public var cardID: UUID
     /// Remaining time (seconds).

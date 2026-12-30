@@ -471,46 +471,46 @@ struct BoardQuestionTests {
         #expect(board.nextDeadline == nil)
     }
 
-    @Test("Changing phase: expiry, withdrawal. Status line text")
+    @Test("Changing phase: expiry, withdrawal. Outcome text in place of the time left")
     func phases() throws {
         var board = BannerBoard()
         let id = UUID()
         let t = Date()
         board.receive(question("q"), now: 0, id: id, receivedAt: t)
         let live = try #require(board.card(id: id)?.question)
-        #expect(live.statusLine(now: t) == "ci")
-        // The remaining time is not in the status line but separately in the top-right corner text.
-        #expect(live.statusLine(now: t.addingTimeInterval(30)) == "ci")
-        // The expiry window is 1 minute or less, so there is only the ring and no number (Decided 2026-12-24: numbers only on cards longer than 1 minute).
-        #expect(live.remainingLabel(now: t.addingTimeInterval(30)) == nil)
+        #expect(live.outcome == nil)
+        #expect(CardContent(.question(live)).fields.map(\.text) == ["From ci"])
+        // The number is there even when the whole expiry window is 1 minute or less.
+        let window = live.expiresAt.timeIntervalSince(t)
+        #expect(window <= 60)
+        #expect(live.timeLeft(now: live.expiresAt.addingTimeInterval(-30))?.text == "0:30 left")
         #expect(BoardTimeRing.label(remaining: 30) == "0:30")
         #expect(BoardTimeRing.label(remaining: 660) == "11m")
         #expect(BoardTimeRing.label(remaining: 7300) == "2h")
-        #expect(BoardTimeRing(cardID: id, remaining: 50, total: 90, isRunning: true).showsNumber)
-        #expect(!BoardTimeRing(cardID: id, remaining: 20, total: 30, isRunning: true).showsNumber)
         let v17 = board.setQuestionPhase(id: id, .expired, now: 1)
         #expect(v17)
         #expect(board.card(id: id)?.question?.isLive == false)
-        #expect(board.card(id: id)?.question?.statusLine(now: t) == "Expired")
+        #expect(board.card(id: id)?.question?.outcome == "Expired")
+        #expect(board.card(id: id)?.question?.timeLeft(now: t) == nil)
         let v18 = board.setQuestionPhase(id: id, .withdrawn, now: 1)
         #expect(v18)
-        #expect(board.card(id: id)?.question?.statusLine(now: t) == "Answered elsewhere")
+        #expect(board.card(id: id)?.question?.outcome == "Answered elsewhere")
         let v19 = board.setQuestionPhase(id: UUID(), .expired, now: 1)
         #expect(!v19)
     }
 
-    @Test("A remote host shows in the status line and local is hidden")
-    func hostInStatus() {
+    @Test("A remote host shows under its own name and local is hidden")
+    func hostOnCard() {
         var remote = question("q")
         remote.host = "buildbox"
         let item = NotificationItem(request: remote, style: .banner, receivedAt: Date())
         let card = QuestionCard(item: item, spec: remote.question!, expiresAt: Date().addingTimeInterval(3_600))
-        #expect(card.statusLine(now: Date()) == "ci @ buildbox")
+        #expect(CardContent(.question(card)).fields.map(\.text) == ["From ci", "On buildbox"])
         var local = remote
         local.host = "local"
         let localCard = QuestionCard(item: NotificationItem(request: local, style: .banner, receivedAt: Date()),
                                      spec: local.question!, expiresAt: Date().addingTimeInterval(3_600))
-        #expect(localCard.statusLine(now: Date()) == "ci")
+        #expect(CardContent(.question(localCard)).fields.map(\.text) == ["From ci"])
     }
 
     @Test("Show again: a finished question shows only the result, without buttons, and can be closed")
@@ -519,7 +519,9 @@ struct BoardQuestionTests {
         let receipt = board.receiveReadOnlyQuestion(question("q"), outcome: "Answered: Yes", now: 0)
         let card = try #require(board.card(id: receipt.cardID)?.question)
         #expect(!card.isLive)
-        #expect(card.statusLine(now: Date()) == "ci, Answered: Yes")
+        #expect(card.outcome == "Answered: Yes")
+        #expect(CardContent(.question(card)).fields.map(\.text) == ["From ci"])
+        #expect(CardContent(.question(card)).buttons.map(\.label) == ["Close"])
         let v20 = board.dismiss(cardID: receipt.cardID, now: 1)
         #expect(v20 != nil)
         #expect(board.decide.isEmpty)

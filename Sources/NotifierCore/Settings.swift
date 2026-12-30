@@ -104,6 +104,17 @@ public enum SwipeDirection: String, Sendable, Equatable, CaseIterable {
     }
 }
 
+/// How a banner card is laid out. rawValue is the notation shared by the saved value and the NUDGE_CARD_LAYOUT environment variable.
+/// compact puts the icon on the left and the buttons at the bottom right; split has a sender strip on top and full-width answer cells at the bottom.
+public enum CardLayout: String, Sendable, Equatable, CaseIterable {
+    case compact, split
+
+    /// Case and surrounding spaces are ignored. nil for an unknown value.
+    public static func parse(_ raw: String) -> CardLayout? {
+        CardLayout(rawValue: raw.trimmingCharacters(in: .whitespaces).lowercased())
+    }
+}
+
 /// Values saved in the settings window. nil means never saved.
 public struct SavedSettings: Sendable, Equatable {
     public var port: UInt16?
@@ -120,12 +131,14 @@ public struct SavedSettings: Sendable, Equatable {
     public var display: BannerDisplay?
     /// The screen's name when display is one chosen screen. Stored too so the settings window can show it while disconnected.
     public var displayName: String?
+    public var cardLayout: CardLayout?
 
     public init(port: UInt16? = nil, iconStyle: AppConfig.IconStyle? = nil,
                 background: BackgroundStyle? = nil, glassTint: GlassTint? = nil,
                 position: BannerPosition? = nil, topOffset: Int? = nil,
                 sideOffset: Int? = nil, swipe: SwipeDismissal? = nil,
-                display: BannerDisplay? = nil, displayName: String? = nil) {
+                display: BannerDisplay? = nil, displayName: String? = nil,
+                cardLayout: CardLayout? = nil) {
         self.port = port
         self.iconStyle = iconStyle
         self.background = background
@@ -136,6 +149,7 @@ public struct SavedSettings: Sendable, Equatable {
         self.swipe = swipe
         self.display = display
         self.displayName = displayName
+        self.cardLayout = cardLayout
     }
 
     /// UserDefaults keys. Shared by the app's store and the tests.
@@ -150,6 +164,7 @@ public struct SavedSettings: Sendable, Equatable {
         public static let swipe = "swipe"
         public static let display = "display"
         public static let displayName = "displayName"
+        public static let cardLayout = "cardLayout"
     }
 
     /// Reads from the store. Malformed values are treated as not saved.
@@ -185,6 +200,9 @@ public struct SavedSettings: Sendable, Equatable {
         if let raw = lookup(Key.displayName) as? String, !raw.isEmpty {
             displayName = raw
         }
+        if let raw = lookup(Key.cardLayout) as? String {
+            cardLayout = CardLayout(rawValue: raw)
+        }
     }
 
     /// Values to write to the store. A nil field means delete it.
@@ -200,6 +218,7 @@ public struct SavedSettings: Sendable, Equatable {
             Key.swipe: swipe?.rawValue,
             Key.display: display?.storageValue,
             Key.displayName: displayName,
+            Key.cardLayout: cardLayout?.rawValue,
         ]
     }
 }
@@ -239,6 +258,7 @@ public struct EffectiveSettings: Sendable, Equatable {
     public var sideOffset: ResolvedSetting<Int>
     public var swipe: ResolvedSetting<SwipeDismissal>
     public var display: ResolvedSetting<BannerDisplay>
+    public var cardLayout: ResolvedSetting<CardLayout>
 
     /// The direction to swipe at the current position. nil if swipe dismissal is off.
     public var swipeDirection: SwipeDirection? {
@@ -265,6 +285,7 @@ public enum SettingsResolver {
     public static let sideOffsetRange: ClosedRange<Int> = -300...300
     public static let swipeEnvironmentKey = "NUDGE_SWIPE"
     public static let displayEnvironmentKey = "NUDGE_DISPLAY"
+    public static let cardLayoutEnvironmentKey = "NUDGE_CARD_LAYOUT"
 
     /// Checks the text in the settings window's port field. nil if out of range or not a number.
     public static func validatedPort(_ text: String) -> UInt16? {
@@ -400,7 +421,17 @@ public enum SettingsResolver {
         return ResolvedSetting(value: .followMouse, source: .defaultValue)
     }
 
-    /// Banner area environment variables (name, value) that have a value but were ignored as unreadable: position, offsets, swipe direction, display. For the settings window note and the startup log.
+    /// NUDGE_CARD_LAYOUT (compact, split) > saved value > default compact.
+    /// If empty or unknown it is treated as absent and the next step applies.
+    public static func cardLayout(environment: [String: String], saved: CardLayout?) -> ResolvedSetting<CardLayout> {
+        if let raw = environment[cardLayoutEnvironmentKey], let value = CardLayout.parse(raw) {
+            return ResolvedSetting(value: value, source: .environment(cardLayoutEnvironmentKey))
+        }
+        if let saved { return ResolvedSetting(value: saved, source: .saved) }
+        return ResolvedSetting(value: .compact, source: .defaultValue)
+    }
+
+    /// Banner area environment variables (name, value) that have a value but were ignored as unreadable: position, offsets, swipe direction, display, card layout. For the settings window note and the startup log.
     public static func ignoredPositionValues(environment: [String: String]) -> [(key: String, value: String)] {
         var ignored: [(key: String, value: String)] = []
         if let raw = environment[positionEnvironmentKey], !raw.trimmingCharacters(in: .whitespaces).isEmpty,
@@ -423,6 +454,10 @@ public enum SettingsResolver {
            BannerDisplay.parse(raw) == nil {
             ignored.append((displayEnvironmentKey, raw))
         }
+        if let raw = environment[cardLayoutEnvironmentKey], !raw.trimmingCharacters(in: .whitespaces).isEmpty,
+           CardLayout.parse(raw) == nil {
+            ignored.append((cardLayoutEnvironmentKey, raw))
+        }
         return ignored
     }
 
@@ -436,7 +471,8 @@ public enum SettingsResolver {
             topOffset: topOffset(environment: environment, saved: saved.topOffset),
             sideOffset: sideOffset(environment: environment, saved: saved.sideOffset),
             swipe: swipe(environment: environment, saved: saved.swipe),
-            display: display(environment: environment, saved: saved.display)
+            display: display(environment: environment, saved: saved.display),
+            cardLayout: cardLayout(environment: environment, saved: saved.cardLayout)
         )
     }
 }

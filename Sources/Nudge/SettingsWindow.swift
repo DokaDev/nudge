@@ -435,6 +435,25 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
+                Picker("Card layout", selection: Binding(
+                    get: { effective.cardLayout.value },
+                    set: { store.setCardLayout($0) }
+                )) {
+                    Text("Compact").tag(CardLayout.compact)
+                    Text("Split").tag(CardLayout.split)
+                }
+                .pickerStyle(.menu)
+                .disabled(effective.cardLayout.environmentKey != nil)
+                if let key = effective.cardLayout.environmentKey {
+                    lockedNote(key)
+                } else if let ignored = ignoredPositionValue(SettingsResolver.cardLayoutEnvironmentKey) {
+                    Text("\(SettingsResolver.cardLayoutEnvironmentKey)=\(ignored) is ignored (use compact or split).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
                 Picker("Background", selection: Binding(
                     get: { effective.background.value },
                     set: { store.setBackground($0) }
@@ -503,7 +522,7 @@ struct SettingsView: View {
         } header: {
             Text("Appearance")
         } footer: {
-            Text("Position and offset move notifications on screen right away. Background applies to notifications shown after the change. Glass level is read once when Nudge starts.")
+            Text("Position, offset and card layout change notifications on screen right away. Background applies to notifications shown after the change. Glass level is read once when Nudge starts.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -554,10 +573,10 @@ struct SettingsView: View {
         .padding(.bottom, 12)
     }
 
-    /// When this value changes, the preview panels are remade. Background and icon style are set when the view is made.
+    /// When this value changes, the preview panels are remade. Background, icon style and card layout are set when the view is made.
     /// Glass clarity is drawn with the launch value, but they are remade when it changes too.
     private var previewKey: String {
-        "\(effective.iconStyle.value.rawValue)-\(effective.background.value.rawValue)-\(effective.glassTint.value.storageValue)"
+        "\(effective.iconStyle.value.rawValue)-\(effective.background.value.rawValue)-\(effective.glassTint.value.storageValue)-\(effective.cardLayout.value.rawValue)"
     }
 
     /// If an env var or launch argument set the glass clarity, it cannot be changed in the settings window.
@@ -728,30 +747,36 @@ private struct BusyBackground: View {
 /// stalls AttributeGraph (SIGABRT confirmed with layoutSubtreeIfNeeded inside sizeThatFits, 2026-12-23).
 @MainActor
 enum PreviewSamples {
-    private(set) static var bannerSize = NSSize(width: BannerCardView.panelWidth, height: 120)
+    private static var bannerHeights: [CardLayout: CGFloat] = [:]
     private(set) static var toastSize = NSSize(width: 260, height: CursorToastView.height)
     /// The margin between banner and toast, and above and below.
     static let gap: CGFloat = 18
     static let stagePadding: CGFloat = 22
 
-    /// The height of the preview spot. Read after measure().
+    /// The height of the preview spot. Read after measure(). Room for the taller card layout, so that changing it does not resize the page.
     static var stageHeight: CGFloat {
-        stagePadding * 2 + bannerSize.height + gap + toastSize.height
+        stagePadding * 2 + (bannerHeights.values.max() ?? 0) + gap + toastSize.height
+    }
+
+    static func bannerSize(_ layout: CardLayout) -> NSSize {
+        NSSize(width: BannerCardView.panelWidth, height: bannerHeights[layout] ?? 120)
     }
 
     static func measure() {
-        let banner = makeBanner()
-        banner.layoutSubtreeIfNeeded()
-        bannerSize = NSSize(width: BannerCardView.panelWidth, height: ceil(banner.fittingSize.height))
+        for layout in CardLayout.allCases {
+            let banner = makeBanner(layout)
+            banner.layoutSubtreeIfNeeded()
+            bannerHeights[layout] = ceil(banner.fittingSize.height)
+        }
         let toast = makeToast()
         toast.layoutSubtreeIfNeeded()
         let width = toast.fittingSize.width
         toastSize = NSSize(width: ceil(min(max(width, 80), CursorToastView.maxWidth)), height: CursorToastView.height)
     }
 
-    static func makeBanner() -> NSView {
-        let card = BannerCardView()
-        card.apply(NotificationItem(
+    static func makeBanner(_ layout: CardLayout) -> NSView {
+        let card = BannerCardView(layout: layout)
+        card.apply(.single(NotificationItem(
             request: NotifyRequest(
                 title: "Sample notification",
                 body: "This is an example of a banner.",
@@ -763,7 +788,7 @@ enum PreviewSamples {
             ),
             style: .banner,
             receivedAt: Date()
-        ), pending: 0)
+        )))
         return pinned(card)
     }
 
@@ -944,7 +969,8 @@ final class PreviewPanels {
         }
         if builtKey != wantedKey || banner == nil || toast == nil {
             removeAll()
-            banner = makePanel(PreviewSamples.makeBanner(), size: PreviewSamples.bannerSize, parent: parent)
+            let layout = SettingsStore.shared.effective.cardLayout.value
+            banner = makePanel(PreviewSamples.makeBanner(layout), size: PreviewSamples.bannerSize(layout), parent: parent)
             toast = makePanel(PreviewSamples.makeToast(), size: PreviewSamples.toastSize, parent: parent)
             builtKey = wantedKey
         }

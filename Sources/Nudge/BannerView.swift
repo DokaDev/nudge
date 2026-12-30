@@ -1,7 +1,7 @@
 import AppKit
 import NotifierCore
 
-/// Banner card. Round icon on the left, title, body (two lines), "Open" (system button) at the bottom right, and ⓧ at the top left on mouse hover.
+/// Banner card. What it says comes from CardContent and how it is arranged from CardLayout; swiping, hovering, the time ring and clicks are the same in both.
 /// Pressing anywhere but a button calls onCardClick.
 final class BannerCardView: NSView {
     /// Default width. If the screen is narrower than 1280pt, the banner area makes it 360 (BannerAreaLayout.cardWidth).
@@ -12,7 +12,8 @@ final class BannerCardView: NSView {
     static let outerMargin: CGFloat = 0
     static var panelWidth: CGFloat { width + outerMargin * 2 }
     static let cornerRadius: CGFloat = 22
-    private static let iconSize: CGFloat = 38
+    private static let compactIconSize: CGFloat = 38
+    private static let splitIconSize: CGFloat = 28
     private static let padding: CGFloat = 16
     private static let gap: CGFloat = 12
     /// Right margin. The slot for the swipe arrow sits inside the content (stuck to the edge it looked outside the card, 2026-12-24).
@@ -41,48 +42,56 @@ final class BannerCardView: NSView {
     /// Finishing off in case no "swipe ended" arrives after lifting the fingers (a card pushed a little stayed pushed until the mouse moved, 2026-12-23).
     private var swipeEndFallback: DispatchWorkItem?
 
-    private let icon = KindIconView(size: BannerCardView.iconSize, style: SettingsStore.shared.effective.iconStyle.value)
-    private let refLabel = Labels.text(size: 11, weight: .medium, colour: .secondaryLabelColor, lines: 1)
-    /// The time left on a question. Kept separately in the top right corner of the card so it does not mix with the content (decided 2026-12-23).
-    /// Sits immediately left of the time ring ("1:30 ◔").
-    private let remainingLabel = Labels.text(size: 11, weight: .semibold, colour: .tertiaryLabelColor, lines: 1)
-    /// The circular countdown on a card whose time is running. At the right end of the title row (decided 2026-12-24, replaces the bar under the card).
-    /// The timer that updates the number beside the ring every second on long cards that are not questions.
+    /// How the card is arranged. A change takes effect on the next apply, on the same view, so a question's lock and callbacks carry over.
+    var layout: CardLayout
+    /// Whether the card is showing time running out. The caller decides it before measuring, as it can change the card's height.
+    private(set) var isTimed = false
+    private var content: CardContent?
+
+    /// What decides the arrangement. The parts are put together again only when this changes.
+    private struct Arrangement: Equatable {
+        var layout: CardLayout
+        var hasFields: Bool
+        /// The time left or a question's outcome.
+        var hasStatus: Bool
+        /// Neither body nor list.
+        var titleOnly: Bool
+        /// Height of the answer cells of the split layout. 0 for compact.
+        var cellsHeight: CGFloat
+    }
+    private var arrangement: Arrangement?
+
+    private let inner = NSView()
+    private var icon = KindIconView(size: BannerCardView.compactIconSize,style: SettingsStore.shared.effective.iconStyle.value)
+    private let fieldsView = CardFieldsView()
+    private let timeView = CardTimeView()
+    /// The timer that updates the number beside the ring every second on cards that are not questions.
     private var feedNumberTimer: Timer?
-    private weak var titleRow: NSStackView?
+    private let titleLabel = Labels.text(size: 13, weight: .semibold, colour: .labelColor, lines: 1)
+    private let countLabel = Labels.badge()
+    private let bodyLabel = Labels.text(size: 13, weight: .regular, colour: .secondaryLabelColor, lines: 2)
+    /// The list of lines on a group card (collapsed: up to 3 failure titles, expanded: up to 5 lines).
+    private let listLabel = Labels.text(size: 12, weight: .regular, colour: .secondaryLabelColor, lines: BurstGroup.maxRows)
+    private lazy var buttonsHost = makeButtonsHost()
+    private var cellsHeightConstraint: NSLayoutConstraint?
     /// The edge arrow, visible only on cards that can be swiped to dismiss (mock-up A1, decided 2026-12-24).
     private let swipeHint = SwipeHintView()
     private var hintConstraints: [NSLayoutConstraint] = []
-    /// Kept to change the spacing below the title row depending on whether there is a body.
-    private weak var textStack: NSStackView?
-    private let timeRing = TimeRingView()
-    private let titleLabel = Labels.text(size: 13, weight: .semibold, colour: .labelColor, lines: 1)
-    private let countLabel = Labels.badge()
-    private let pendingLabel = Labels.badge()
-    private let bodyLabel = Labels.text(size: 13, weight: .regular, colour: .secondaryLabelColor, lines: 2)
-    private let sourceLabel = Labels.text(size: 11, weight: .regular, colour: .tertiaryLabelColor, lines: 1)
-    /// The list of lines on a group card (collapsed: up to 3 failure titles, expanded: up to 5 lines).
-    private let listLabel = Labels.text(size: 12, weight: .regular, colour: .secondaryLabelColor, lines: BurstGroup.maxRows)
-    private lazy var buttonsHost = FirstMouseHostingView(rootView: makeButtons(showOpen: false))
-    /// The status line of a question card (sender, seconds left, result).
-    private let statusLabel = Labels.text(size: 11, weight: .medium, colour: .secondaryLabelColor, lines: 1)
-    /// The question button row. Visible only on question cards, where buttonsHost is hidden.
-    private lazy var questionHost = FirstMouseHostingView(
-        rootView: QuestionButtonBar(buttons: [], enabled: false, onAnswer: { _ in })
-    )
-    /// The question currently drawn. Used to redraw the clock (seconds left) and the 500ms lock.
+    /// The part of the card whose middle the arrow points out from: the whole card, or the part between strip and cells.
+    private weak var hintArea: NSView?
+
+    /// The question currently drawn. Used to redraw the clock (time left) and the 500ms lock.
     private var question: QuestionCard?
     /// When the question first appeared on this card. Buttons are enabled questionLockDelay after this.
     private var questionAppearedAt: Date?
     static let questionLockDelay: TimeInterval = 0.5
-    private var buttonRow: NSStackView?
     private var cardBackground: NSView?
     private var trackingArea: NSTrackingArea?
     private var mouseDownInside = false
-    private var hasURL = false
 
-    init(width: CGFloat = BannerCardView.width) {
+    init(width: CGFloat = BannerCardView.width, layout: CardLayout) {
         self.width = width
+        self.layout = layout
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: 100))
         translatesAutoresizingMaskIntoConstraints = false
         // The layer is used for the animation that grows the card picture from strip size when it comes to the front.
@@ -94,86 +103,12 @@ final class BannerCardView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     private func build() {
-        let inner = NSView()
-
+        // Only the title has low compression resistance, so when space is short the title truncates first and the time left and ring are not clipped.
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        refLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        refLabel.setContentHuggingPriority(.required, for: .horizontal)
-        refLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        remainingLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        remainingLabel.setContentHuggingPriority(.required, for: .horizontal)
-        remainingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        remainingLabel.isHidden = true
-        // Only the title has low compression resistance, so when space is short the title truncates first and ref, time left and ring are not clipped.
-        let titleRow = NSStackView(views: [titleLabel, countLabel, pendingLabel, refLabel, remainingLabel, timeRing])
-        self.titleRow = titleRow
-        titleRow.orientation = .horizontal
-        titleRow.alignment = .firstBaseline
-        titleRow.spacing = 6
-        titleRow.distribution = .fill
-        titleRow.setCustomSpacing(4, after: remainingLabel)
-        titleRow.translatesAutoresizingMaskIntoConstraints = false
-
-        let bodyWidth = width - Self.padding - Self.trailingPadding - Self.iconSize - Self.gap
-        bodyLabel.preferredMaxLayoutWidth = bodyWidth
-        listLabel.preferredMaxLayoutWidth = bodyWidth
-        listLabel.isHidden = true
-
-        sourceLabel.setContentHuggingPriority(.required, for: .horizontal)
-        sourceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        sourceLabel.alignment = .right
-
-        // macOS rule: buttons at the right end, with the default action furthest right (decided 2026-10-06).
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        buttonsHost.translatesAutoresizingMaskIntoConstraints = false
-        questionHost.translatesAutoresizingMaskIntoConstraints = false
-        questionHost.isHidden = true
-        let buttonRow = NSStackView(views: [spacer, buttonsHost, questionHost])
-        buttonRow.orientation = .horizontal
-        buttonRow.alignment = .centerY
-        buttonRow.spacing = 8
-        buttonRow.translatesAutoresizingMaskIntoConstraints = false
-        buttonRow.detachesHiddenViews = true
-        self.buttonRow = buttonRow
-        statusLabel.isHidden = true
-        statusLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-
-        let textStack = NSStackView(views: [titleRow, bodyLabel, listLabel, statusLabel, buttonRow])
-        self.textStack = textStack
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 4
-        textStack.setCustomSpacing(9, after: bodyLabel)
-        textStack.setCustomSpacing(9, after: listLabel)
-        textStack.setCustomSpacing(4, after: statusLabel)
-        textStack.detachesHiddenViews = true
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-
-        inner.addSubview(icon)
-        inner.addSubview(textStack)
-
-        NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: inner.leadingAnchor, constant: Self.padding),
-            icon.topAnchor.constraint(equalTo: inner.topAnchor, constant: Self.padding),
-            icon.bottomAnchor.constraint(lessThanOrEqualTo: inner.bottomAnchor, constant: -Self.padding),
-
-            textStack.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.gap),
-            textStack.trailingAnchor.constraint(equalTo: inner.trailingAnchor, constant: -Self.trailingPadding),
-            textStack.topAnchor.constraint(equalTo: inner.topAnchor, constant: Self.padding - 2),
-            textStack.bottomAnchor.constraint(equalTo: inner.bottomAnchor, constant: -(Self.padding - 3)),
-
-            titleRow.widthAnchor.constraint(equalTo: textStack.widthAnchor),
-            bodyLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
-            listLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
-            statusLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
-            buttonRow.widthAnchor.constraint(equalTo: textStack.widthAnchor),
-        ])
-
-        inner.addSubview(swipeHint)
+        inner.wantsLayer = true
+        inner.layer?.cornerRadius = Self.cornerRadius
         let background = GlassBackground.make(cornerRadius: Self.cornerRadius, content: inner)
         addSubview(background)
         cardBackground = background
@@ -187,27 +122,244 @@ final class BannerCardView: NSView {
         ])
     }
 
-    /// Sets the time ring. Hidden if ring is nil (cards with no time limit, cards not at the front).
+    // MARK: - Arrangement
+
+    /// Puts the parts together for the current content if anything that decides the arrangement has changed.
+    private func arrange(for content: CardContent) {
+        var cellsHeight: CGFloat = 0
+        if case .cells(let stacked) = buttonShape(for: content) {
+            cellsHeight = CardButtonBar.cellsHeight(count: content.buttons.count, stacked: stacked)
+        }
+        let wanted = Arrangement(layout: layout, hasFields: !content.fields.isEmpty, hasStatus: isTimed || content.outcome != nil,
+                                 titleOnly: content.body == nil && content.lines.isEmpty, cellsHeight: cellsHeight)
+        guard wanted != arrangement else { return }
+
+        for part in [fieldsView, timeView, titleLabel, countLabel, bodyLabel, listLabel, buttonsHost, swipeHint] as [NSView] {
+            part.removeFromSuperview()
+            // A stack detaches hidden views, which would leave no common ancestor to constrain them to. apply hides them again afterwards.
+            part.isHidden = false
+        }
+        for leftover in inner.subviews { leftover.removeFromSuperview() }
+        if arrangement?.layout != layout {
+            icon = KindIconView(size: layout == .compact ? Self.compactIconSize : Self.splitIconSize,
+                                style: SettingsStore.shared.effective.iconStyle.value)
+            buttonsHost = makeButtonsHost()
+        }
+        arrangement = wanted
+        // The strip and cells reach the card's edges, so they are clipped to its corners.
+        inner.layer?.masksToBounds = layout == .split
+        timeView.ringFirst = layout == .split && wanted.hasStatus
+
+        switch layout {
+        case .compact: arrangeCompact(wanted)
+        case .split: arrangeSplit(wanted)
+        }
+        inner.addSubview(swipeHint)
+    }
+
+    /// Icon on the left; named values with the time left, title, body and buttons in one column beside it.
+    private func arrangeCompact(_ arrangement: Arrangement) {
+        let titleRow = Self.row([titleLabel, countLabel] + (arrangement.hasFields ? [] : [timeView]), alignment: .firstBaseline)
+        // macOS rule: buttons at the right end, with the default action furthest right.
+        let spacer = NSView()
+        spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let buttonRow = Self.row([spacer, buttonsHost], alignment: .centerY)
+        buttonRow.spacing = 8
+
+        var rows: [NSView] = [titleRow, bodyLabel, listLabel, buttonRow]
+        if arrangement.hasFields { rows.insert(Self.row([fieldsView, timeView], alignment: .centerY), at: 0) }
+        let column = Self.column(rows)
+        if arrangement.hasFields { column.setCustomSpacing(3, after: rows[0]) }
+        // With no body or list, the buttons sat cramped right under the title row.
+        if arrangement.titleOnly { column.setCustomSpacing(10, after: titleRow) }
+        column.setCustomSpacing(9, after: bodyLabel)
+        column.setCustomSpacing(9, after: listLabel)
+
+        inner.addSubview(icon)
+        inner.addSubview(column)
+        setTextWidth(compactTextWidth)
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: inner.leadingAnchor, constant: Self.padding),
+            icon.topAnchor.constraint(equalTo: inner.topAnchor, constant: Self.padding),
+            icon.bottomAnchor.constraint(lessThanOrEqualTo: inner.bottomAnchor, constant: -Self.padding),
+
+            column.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.gap),
+            column.trailingAnchor.constraint(equalTo: inner.trailingAnchor, constant: -Self.trailingPadding),
+            column.topAnchor.constraint(equalTo: inner.topAnchor, constant: Self.padding - 2),
+            column.bottomAnchor.constraint(equalTo: inner.bottomAnchor, constant: -(Self.padding - 3)),
+            timeView.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor, multiplier: 0.6),
+        ])
+        hintArea = inner
+    }
+
+    /// A strip with the icon, named values and time left; title and body across the card; the buttons as cells along the bottom.
+    /// A strip with nothing but the icon would say nothing, so then the icon stands beside the title and there is no strip.
+    private func arrangeSplit(_ arrangement: Arrangement) {
+        let hasStrip = arrangement.hasFields || arrangement.hasStatus
+        let main = NSView()
+        main.translatesAutoresizingMaskIntoConstraints = false
+        let column = Self.column([Self.row([titleLabel, countLabel], alignment: .firstBaseline), bodyLabel, listLabel])
+        main.addSubview(column)
+        inner.addSubview(main)
+        inner.addSubview(buttonsHost)
+
+        var constraints: [NSLayoutConstraint] = []
+        if hasStrip {
+            let strip = CardStripView()
+            let lines = Self.column((arrangement.hasFields ? [fieldsView] : []) + (arrangement.hasStatus ? [timeView] : []))
+            lines.spacing = 2
+            strip.addSubview(icon)
+            strip.addSubview(lines)
+            inner.addSubview(strip)
+            constraints += [
+                strip.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+                strip.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
+                strip.topAnchor.constraint(equalTo: inner.topAnchor),
+                Self.soft(strip.heightAnchor.constraint(equalToConstant: CardStripView.height)),
+                icon.leadingAnchor.constraint(equalTo: strip.leadingAnchor, constant: Self.padding),
+                icon.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+                lines.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.gap),
+                lines.trailingAnchor.constraint(equalTo: strip.trailingAnchor, constant: -Self.padding),
+                lines.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+                main.topAnchor.constraint(equalTo: strip.bottomAnchor),
+                column.leadingAnchor.constraint(equalTo: main.leadingAnchor, constant: Self.padding),
+                column.topAnchor.constraint(equalTo: main.topAnchor, constant: 11),
+            ]
+        } else {
+            main.addSubview(icon)
+            constraints += [
+                icon.leadingAnchor.constraint(equalTo: main.leadingAnchor, constant: Self.padding),
+                icon.topAnchor.constraint(equalTo: main.topAnchor, constant: 14),
+                icon.bottomAnchor.constraint(lessThanOrEqualTo: main.bottomAnchor, constant: -14),
+                main.topAnchor.constraint(equalTo: inner.topAnchor),
+                column.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.gap),
+                // A lone title lines up with the middle of the icon.
+                arrangement.titleOnly
+                    ? column.centerYAnchor.constraint(equalTo: icon.centerYAnchor)
+                    : column.topAnchor.constraint(equalTo: main.topAnchor, constant: 11),
+            ]
+        }
+        setTextWidth(width - Self.padding - Self.trailingPadding - (hasStrip ? 0 : Self.splitIconSize + Self.gap))
+        constraints += [
+            column.trailingAnchor.constraint(equalTo: main.trailingAnchor, constant: -Self.trailingPadding),
+            column.bottomAnchor.constraint(lessThanOrEqualTo: main.bottomAnchor, constant: -13),
+            Self.soft(main.heightAnchor.constraint(equalToConstant: 0), .fittingSizeCompression),
+            main.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+            main.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
+            main.bottomAnchor.constraint(equalTo: buttonsHost.topAnchor),
+            buttonsHost.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+            buttonsHost.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
+            buttonsHost.bottomAnchor.constraint(equalTo: inner.bottomAnchor),
+        ]
+        // This one belongs to the buttons themselves, so unlike the others it does not go when they are taken out of the card.
+        cellsHeightConstraint?.isActive = false
+        let height = Self.soft(buttonsHost.heightAnchor.constraint(equalToConstant: arrangement.cellsHeight))
+        cellsHeightConstraint = height
+        constraints.append(height)
+        NSLayoutConstraint.activate(constraints)
+        hintArea = main
+    }
+
+    /// The width of the column beside the icon in the compact layout.
+    private var compactTextWidth: CGFloat { width - Self.padding - Self.compactIconSize - Self.gap - Self.trailingPadding }
+
+    private func setTextWidth(_ width: CGFloat) {
+        bodyLabel.preferredMaxLayoutWidth = width
+        listLabel.preferredMaxLayoutWidth = width
+    }
+
+    /// While the panel is still growing to a new height, fixed heights must give way instead of conflicting.
+    private static func soft(_ constraint: NSLayoutConstraint, _ priority: NSLayoutConstraint.Priority = .init(999)) -> NSLayoutConstraint {
+        constraint.priority = priority
+        return constraint
+    }
+
+    private static func row(_ views: [NSView], alignment: NSLayoutConstraint.Attribute) -> NSStackView {
+        let row = NSStackView(views: views)
+        row.orientation = .horizontal
+        row.alignment = alignment
+        row.distribution = .fill
+        row.spacing = 6
+        row.detachesHiddenViews = true
+        row.translatesAutoresizingMaskIntoConstraints = false
+        return row
+    }
+
+    /// Lines stacked at the left-hand edge, each as wide as the column.
+    private static func column(_ rows: [NSView]) -> NSStackView {
+        let column = NSStackView(views: rows)
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 4
+        column.detachesHiddenViews = true
+        column.translatesAutoresizingMaskIntoConstraints = false
+        for row in rows {
+            // The time left hugs its text at the left-hand end instead of filling the line.
+            let width = row is CardTimeView
+                ? row.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor)
+                : row.widthAnchor.constraint(equalTo: column.widthAnchor)
+            width.isActive = true
+        }
+        return column
+    }
+
+    // MARK: - Content
+
+    /// Sets the content. expanded only matters to a group card. timed: whether a time ring will be shown (syncTimeRing).
+    /// A question's buttons are disabled for the first 500ms. It has no close or swipe while open.
+    func apply(_ content: BoardCard.Content, expanded: Bool = false, timed: Bool = false) {
+        let card = CardContent(content, expanded: expanded)
+        self.content = card
+        isTimed = timed
+        if case .question(let question) = content {
+            if self.question?.item.id != question.item.id {
+                questionAppearedAt = Date()
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.questionLockDelay + 0.02) { [weak self] in
+                    self?.tickQuestion(now: Date())
+                }
+            }
+            self.question = question
+        } else {
+            question = nil
+            questionAppearedAt = nil
+        }
+
+        arrange(for: card)
+        icon.apply(KindAppearance.of(card.kind), icon: card.icon)
+        titleLabel.stringValue = card.title
+        countLabel.stringValue = card.count.map { "×\($0)" } ?? ""
+        countLabel.isHidden = card.count == nil
+        bodyLabel.stringValue = card.body ?? ""
+        bodyLabel.isHidden = card.body == nil
+        listLabel.stringValue = card.lines.joined(separator: "\n")
+        listLabel.isHidden = card.lines.isEmpty
+        fieldsView.fields = card.fields
+        if let outcome = card.outcome { timeView.show(outcome: outcome) } else if !timed { timeView.clear() }
+        toolTip = card.toolTip
+        setAccessibilityLabel(card.accessibilityLabel)
+        updateSwipeHint()
+        updateButtons(now: Date())
+        tickQuestion(now: Date())
+    }
+
+    /// Sets the time ring and the time left beside it. Hidden if ring is nil (cards with no time limit, cards not at the front).
     func syncTimeRing(_ ring: BoardTimeRing?, kind: NotifyKind, reduceMotion: Bool) {
-        timeRing.sync(ring, colour: KindAppearance.of(kind).tint.colour, reduceMotion: reduceMotion)
-        // For questions tickQuestion handles the number. Others show a number beside the ring only when the total time exceeds 1 minute.
-        guard question == nil else { return }
+        let colour = KindAppearance.of(kind).tint.colour
+        timeView.ring.sync(ring, colour: colour, reduceMotion: reduceMotion)
         feedNumberTimer?.invalidate()
         feedNumberTimer = nil
-        guard let ring, ring.showsNumber else {
-            remainingLabel.isHidden = true
+        // For questions tickQuestion handles the number.
+        guard question == nil else { return }
+        guard let ring else {
+            timeView.clear()
             return
         }
         let start = ProcessInfo.processInfo.systemUptime
         let update: @MainActor () -> Void = { [weak self] in
-            guard let self else { return }
             let elapsed = ring.isRunning ? ProcessInfo.processInfo.systemUptime - start : 0
-            let left = ring.remaining - elapsed
-            self.remainingLabel.stringValue = BoardTimeRing.label(remaining: left)
-            self.remainingLabel.setAccessibilityLabel("\(self.remainingLabel.stringValue) left")
-            self.remainingLabel.textColor = left <= 10 ? KindAppearance.of(kind).tint.colour : .tertiaryLabelColor
+            self?.timeView.show(CardTime(remaining: ring.remaining - elapsed), urgentColour: colour)
         }
-        remainingLabel.isHidden = false
         update()
         guard ring.isRunning else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { update() } }
@@ -215,139 +367,13 @@ final class BannerCardView: NSView {
         feedNumberTimer = timer
     }
 
-    private func makeButtons(showOpen: Bool) -> BannerButtonBar {
-        BannerButtonBar(
-            showOpen: showOpen,
-            onClose: { [weak self] in self?.onClose?() },
-            onOpen: { [weak self] in self?.onOpen?() }
-        )
-    }
-
-    func apply(_ item: NotificationItem, pending: Int) {
-        clearQuestion()
-        let request = item.request
-        let appearance = KindAppearance.of(request.kind)
-        icon.apply(appearance, icon: request.icon)
-        titleLabel.stringValue = request.title
-        countLabel.stringValue = item.count > 1 ? "×\(item.count)" : ""
-        countLabel.isHidden = item.count <= 1
-        listLabel.stringValue = ""
-        listLabel.isHidden = true
-        if let body = request.body {
-            bodyLabel.stringValue = body
-            bodyLabel.isHidden = false
-        } else {
-            bodyLabel.stringValue = ""
-            bodyLabel.isHidden = true
-        }
-        hasURL = request.url != nil
-        buttonsHost.rootView = makeButtons(showOpen: hasURL)
-        sourceLabel.stringValue = ""
-        refLabel.stringValue = request.ref ?? ""
-        refLabel.isHidden = request.ref == nil
-        setPending(pending)
-        toolTip = request.url?.absoluteString
-        setAccessibilityLabel("\(appearance.label): \(request.title)")
-    }
-
-    /// A group card for a burst. The title is a summary (e.g. ci: 9 done, 3 failed) and the colour is that of the most severe kind.
-    /// Collapsed, it shows up to 3 failure titles; expanded (pressing the card), up to 5 lines. The only button is Close.
-    func applyGroup(_ group: BurstGroup, expanded: Bool) {
-        clearQuestion()
-        let appearance = KindAppearance.of(group.worstKind)
-        icon.apply(appearance, icon: group.members.last?.request.icon ?? .nudge)
-        titleLabel.stringValue = group.title
-        countLabel.stringValue = ""
-        countLabel.isHidden = true
-        bodyLabel.stringValue = ""
-        bodyLabel.isHidden = true
-        let lines: [String]
-        if expanded {
-            lines = group.rows.map { "\(Self.rowMark(for: $0.request.kind)) \($0.request.title)\($0.count > 1 ? " ×\($0.count)" : "")" }
-        } else {
-            lines = group.failureTitles.map { "\(Self.rowMark(for: .failure)) \($0)" }
-        }
-        listLabel.stringValue = lines.joined(separator: "\n")
-        listLabel.isHidden = lines.isEmpty
-        hasURL = false
-        buttonsHost.rootView = makeButtons(showOpen: false)
-        refLabel.stringValue = group.host ?? ""
-        refLabel.isHidden = group.host == nil
-        setPending(0)
-        toolTip = expanded ? nil : "Click to show the list"
-        setAccessibilityLabel("\(appearance.label): \(group.title)")
-    }
-
-    /// Question card. The buttons are on the card (the default role is prominent) and disabled for the first 500ms.
-    /// No close, swipe or re-alert. The status line shows the sender (host if remote) and, from 60 seconds before expiry, the seconds left.
-    /// A finished question (expired, withdrawn, shown again) has its buttons disabled or just a Close button, and shows the result.
-    func applyQuestion(_ question: QuestionCard) {
-        let request = question.item.request
-        let appearance = KindAppearance.of(request.kind)
-        icon.apply(appearance, icon: request.icon)
-        titleLabel.stringValue = request.title
-        countLabel.stringValue = ""
-        countLabel.isHidden = true
-        listLabel.stringValue = ""
-        listLabel.isHidden = true
-        bodyLabel.stringValue = request.body ?? ""
-        bodyLabel.isHidden = request.body == nil
-        refLabel.stringValue = request.ref ?? ""
-        refLabel.isHidden = request.ref == nil
-        setPending(0)
-        hasURL = request.url != nil
-        toolTip = request.url?.absoluteString
-        if self.question == nil || self.question?.item.id != question.item.id {
-            questionAppearedAt = Date()
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.questionLockDelay + 0.02) { [weak self] in
-                self?.tickQuestion(now: Date())
-            }
-        }
-        self.question = question
-        statusLabel.isHidden = false
-        updateTitleGap()
-        updateSwipeHint()
-        if case .readOnly = question.phase {
-            // Showing a finished question again: Close only (plus Open if there is a link), no question buttons.
-            questionHost.isHidden = true
-            buttonsHost.isHidden = false
-            buttonsHost.rootView = makeButtons(showOpen: hasURL)
-        } else {
-            questionHost.isHidden = false
-            buttonsHost.isHidden = true
-        }
-        tickQuestion(now: Date())
-        setAccessibilityLabel("Question: \(request.title)")
-    }
-
-    /// Redraws the question card's status line and button enabling for the current time. The banner area calls it every second.
+    /// Redraws the question card's time left and button enabling for the current time. The banner area calls it every second.
     func tickQuestion(now: Date) {
         guard let question else { return }
-        let status = question.statusLine(now: now)
-        if statusLabel.stringValue != status {
-            statusLabel.stringValue = status
-            statusLabel.setAccessibilityLabel(status)
+        if let time = question.timeLeft(now: now) {
+            timeView.show(time, urgentColour: KindAppearance.of(question.item.request.kind).tint.colour)
         }
-        let remaining = question.remainingLabel(now: now)
-        remainingLabel.isHidden = remaining == nil
-        if let remaining, remainingLabel.stringValue != remaining {
-            remainingLabel.stringValue = remaining
-            remainingLabel.setAccessibilityLabel("Expires in \(remaining)")
-        }
-        // The last 10 seconds are in the kind colour.
-        let urgent = question.expiresAt.timeIntervalSince(now) <= 10
-        remainingLabel.textColor = urgent ? KindAppearance.of(question.item.request.kind).tint.colour : .tertiaryLabelColor
-        guard !questionHost.isHidden else { return }
-        let unlocked = now.timeIntervalSince(questionAppearedAt ?? .distantPast) >= Self.questionLockDelay
-        let enabled = question.isLive && unlocked && question.expiresAt > now
-        let current = questionHost.rootView
-        if current.enabled != enabled || current.buttons != question.spec.buttons {
-            questionHost.rootView = QuestionButtonBar(
-                buttons: question.spec.buttons,
-                enabled: enabled,
-                onAnswer: { [weak self] id in self?.onAnswer?(id) }
-            )
-        }
+        updateButtons(now: now)
     }
 
     /// Whether this is a question card that needs a running clock (open and nearing expiry, or still locked).
@@ -358,7 +384,7 @@ final class BannerCardView: NSView {
             || Date().timeIntervalSince(questionAppearedAt ?? .distantPast) < Self.questionLockDelay
     }
 
-    /// The time at which an open question not yet needing a clock must start showing the seconds left (61 seconds before expiry).
+    /// The time at which an open question not yet needing a clock must start showing the seconds left (601 seconds before expiry).
     /// The banner area wakes once at this time and starts the clock, because there is nothing else to redraw in between.
     var questionTickStartsAt: Date? {
         guard let question, question.isLive, !needsQuestionTick else { return nil }
@@ -368,36 +394,44 @@ final class BannerCardView: NSView {
     /// Whether this is an open question card (blocks close and swipe).
     var isLiveQuestion: Bool { question?.isLive == true }
 
-    private func clearQuestion() {
-        question = nil
-        questionAppearedAt = nil
-        statusLabel.stringValue = ""
-        statusLabel.isHidden = true
-        remainingLabel.stringValue = ""
-        remainingLabel.isHidden = true
-        questionHost.isHidden = true
-        buttonsHost.isHidden = false
+    // MARK: - Buttons
+
+    private func makeButtonsHost() -> FirstMouseHostingView<CardButtonBar> {
+        let host = FirstMouseHostingView(rootView: CardButtonBar(buttons: [], shape: .capsules(stacked: false), enabled: false, onPress: { _ in }))
+        host.translatesAutoresizingMaskIntoConstraints = false
+        // The size of the cells is set by the card, not by their labels.
+        if layout == .split { host.sizingOptions = [] }
+        return host
     }
 
-    private static func rowMark(for kind: NotifyKind) -> String {
-        switch kind {
-        case .failure: return "✕"
-        case .action: return "!"
-        case .done: return "✓"
-        case .info: return "i"
+    private func buttonShape(for content: CardContent) -> CardButtonBar.Shape {
+        CardButtonBar.shape(for: content.buttons, layout: layout, width: layout == .compact ? compactTextWidth : width)
+    }
+
+    private func updateButtons(now: Date) {
+        guard let content else { return }
+        var enabled = true
+        if content.actions == .answer, let question {
+            let unlocked = now.timeIntervalSince(questionAppearedAt ?? .distantPast) >= Self.questionLockDelay
+            enabled = question.isLive && unlocked && question.expiresAt > now
         }
+        let bar = CardButtonBar(buttons: content.buttons, shape: buttonShape(for: content), enabled: enabled) { [weak self] id in
+            self?.press(id)
+        }
+        if buttonsHost.rootView != bar { buttonsHost.rootView = bar }
     }
 
-    /// With no body, list or status line, the buttons sat cramped right under the title row (changed 2026-12-24). In that case leave a 10pt gap.
-    private func updateTitleGap() {
-        guard let textStack, let titleRow else { return }
-        let bare = bodyLabel.isHidden && listLabel.isHidden && statusLabel.isHidden
-        textStack.setCustomSpacing(bare ? 10 : 4, after: titleRow)
+    private func press(_ id: String) {
+        switch content?.actions {
+        case .answer: onAnswer?(id)
+        case .dismiss: if id == CardContent.openID { onOpen?() } else { onClose?() }
+        case nil: break
+        }
     }
 
     /// Places and enables the arrow to match the swipe direction. Hidden for an open question or when swiping is off.
     func updateSwipeHint() {
-        guard let inner = swipeHint.superview else { return }
+        guard let hintArea, swipeHint.superview != nil else { return }
         let direction = isLiveQuestion ? nil : SettingsStore.shared.effective.swipeDirection
         NSLayoutConstraint.deactivate(hintConstraints)
         hintConstraints = []
@@ -409,23 +443,16 @@ final class BannerCardView: NSView {
         switch direction {
         case .right:
             hintConstraints = [swipeHint.centerXAnchor.constraint(equalTo: inner.trailingAnchor, constant: -13),
-                               swipeHint.centerYAnchor.constraint(equalTo: inner.centerYAnchor)]
+                               swipeHint.centerYAnchor.constraint(equalTo: hintArea.centerYAnchor)]
         case .left:
             hintConstraints = [swipeHint.centerXAnchor.constraint(equalTo: inner.leadingAnchor, constant: 8),
-                               swipeHint.centerYAnchor.constraint(equalTo: inner.centerYAnchor)]
+                               swipeHint.centerYAnchor.constraint(equalTo: hintArea.centerYAnchor)]
         case .up:
             hintConstraints = [swipeHint.centerXAnchor.constraint(equalTo: inner.centerXAnchor),
                                swipeHint.centerYAnchor.constraint(equalTo: inner.topAnchor, constant: 7)]
         }
         NSLayoutConstraint.activate(hintConstraints)
         swipeHint.show(direction)
-    }
-
-    func setPending(_ pending: Int) {
-        updateTitleGap()
-        updateSwipeHint()
-        pendingLabel.stringValue = pending > 0 ? "\(pending) queued" : ""
-        pendingLabel.isHidden = pending <= 0
     }
 
     // MARK: - Mouse
@@ -437,7 +464,6 @@ final class BannerCardView: NSView {
         guard let hit = super.hitTest(point) else { return nil }
         // In the margin outside the card, clicks pass through unless on a button (ⓧ).
         if hit === buttonsHost || hit.isDescendant(of: buttonsHost) { return hit }
-        if hit === questionHost || hit.isDescendant(of: questionHost) { return hit }
         if let card = cardBackground, !(hit is NSButton) {
             let local = convert(point, from: superview)
             if !card.frame.contains(local) { return nil }
@@ -547,7 +573,7 @@ final class BannerCardView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         onHoverChange?(true)
-        if hasURL { NSCursor.pointingHand.set() }
+        if content?.link != nil { NSCursor.pointingHand.set() }
     }
 
     override func mouseExited(with event: NSEvent) {

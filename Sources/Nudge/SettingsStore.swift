@@ -16,6 +16,9 @@ final class SettingsStore {
     /// The display for banners (Display) changed. Used to move visible cards to the new screen at once, or show them on every screen.
     static let areaDisplayDidChange = Notification.Name("NudgeAreaDisplayDidChange")
 
+    /// The card layout changed. Used to redraw visible cards at once.
+    static let cardLayoutDidChange = Notification.Name("NudgeCardLayoutDidChange")
+
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored let environment: [String: String]
     private(set) var saved: SavedSettings
@@ -79,6 +82,10 @@ final class SettingsStore {
         }
     }
 
+    func setCardLayout(_ layout: CardLayout) {
+        update { $0.cardLayout = layout }
+    }
+
     /// Call only after the server has moved to the new port.
     func setPort(_ port: UInt16) {
         update { $0.port = port }
@@ -127,6 +134,9 @@ final class SettingsStore {
         }
         if before.display.value != after.display.value {
             NotificationCenter.default.post(name: Self.areaDisplayDidChange, object: self)
+        }
+        if before.cardLayout.value != after.cardLayout.value {
+            NotificationCenter.default.post(name: Self.cardLayoutDidChange, object: self)
         }
     }
 }

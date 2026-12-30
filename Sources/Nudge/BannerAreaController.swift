@@ -49,6 +49,10 @@ final class BannerAreaController {
         observers.append(centre.addObserver(forName: SettingsStore.areaPositionDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.rerender() }
         })
+        // When Card layout changes, visible cards are redrawn in place.
+        observers.append(centre.addObserver(forName: SettingsStore.cardLayoutDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.rerender() }
+        })
         // When Display changes, unpin and pick screens again under the new setting. Move visible cards at once or show them on each screen.
         observers.append(centre.addObserver(forName: SettingsStore.areaDisplayDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {

@@ -131,8 +131,14 @@ final class BannerAreaRenderer {
         let topOffset = CGFloat(settings.topOffset.value)
         let sideOffset = CGFloat(settings.sideOffset.value)
 
-        var decideSlots = snapshot.decideVisible.map { ensureSlot($0, width: width) }
-        let feedSlots = snapshot.feedVisible.map { ensureSlot($0, width: width) }
+        let cardLayout = settings.cardLayout.value
+        let ensure: (BoardCard) -> CardSlot = { card in
+            // Whether time is shown decides the height of some cards, so it is settled before measuring.
+            let timed = card.question.map { $0.timeRing(now: Date()) != nil } ?? (snapshot.feedTimeRing?.cardID == card.id)
+            return self.ensureSlot(card, width: width, layout: cardLayout, timed: timed)
+        }
+        var decideSlots = snapshot.decideVisible.map(ensure)
+        let feedSlots = snapshot.feedVisible.map(ensure)
         // Cards showing through behind are also counted in "+N more". With only two there was no pill and no way to expand (changed 2026-12-24).
         let hiddenBehind = snapshot.hovering ? snapshot.moreCount : snapshot.moreCount + snapshot.peekCount
         let footerText = Self.footerText(more: hiddenBehind, new: snapshot.newCount, expanded: snapshot.hovering)
@@ -252,13 +258,15 @@ final class BannerAreaRenderer {
 
     // MARK: - Card panels
 
-    private func ensureSlot(_ card: BoardCard, width: CGFloat) -> CardSlot {
+    private func ensureSlot(_ card: BoardCard, width: CGFloat, layout: CardLayout, timed: Bool) -> CardSlot {
         let expanded = expandedGroups.contains(card.id)
         if let slot = slots[card.id], slot.card.width == width {
-            if slot.content != card.content || slot.expanded != expanded {
+            if slot.content != card.content || slot.expanded != expanded
+                || slot.card.layout != layout || slot.card.isTimed != timed {
                 slot.content = card.content
                 slot.expanded = expanded
-                apply(card, to: slot.card, expanded: expanded)
+                slot.card.layout = layout
+                slot.card.apply(card.content, expanded: expanded, timed: timed)
                 slot.height = measure(slot)
             }
             slot.zone = card.zone
@@ -268,8 +276,8 @@ final class BannerAreaRenderer {
             retire(old.panel, slide: nil)
         }
 
-        let view = BannerCardView(width: width)
-        apply(card, to: view, expanded: expanded)
+        let view = BannerCardView(width: width, layout: layout)
+        view.apply(card.content, expanded: expanded, timed: timed)
         let container = NSView()
         container.addSubview(view)
         NSLayoutConstraint.activate([
@@ -290,17 +298,6 @@ final class BannerAreaRenderer {
         wire(slot)
         slots[card.id] = slot
         return slot
-    }
-
-    private func apply(_ card: BoardCard, to view: BannerCardView, expanded: Bool) {
-        switch card.content {
-        case .single(let item):
-            view.apply(item, pending: 0)
-        case .group(let group):
-            view.applyGroup(group, expanded: expanded)
-        case .question(let question):
-            view.applyQuestion(question)
-        }
     }
 
     private func updateQuestionTicker() {
