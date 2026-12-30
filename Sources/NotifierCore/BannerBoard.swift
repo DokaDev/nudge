@@ -148,12 +148,27 @@ public struct QuestionCard: Sendable, Equatable {
 
 /// Numbers for the time ring at the card's top right. The ring's arc length is fraction (remaining time / initial time).
 public struct BoardTimeRing: Sendable, Equatable {
-    /// The number beside the ring. "3h" at 1 hour or more, "12m" at 10 minutes or more, otherwise "9:05".
+    /// The number beside the ring. "3h" above 1 hour, "12m" above 10 minutes, otherwise "9:05".
+    /// Always rounded up, so a 24-hour question starts at "24h" and stays there until 23 hours are left, and a value never reaches 0 early.
     public static func label(remaining: TimeInterval) -> String {
-        let left = max(0, Int(remaining.rounded(.up)))
-        if left >= 3600 { return "\(left / 3600)h" }
-        if left >= 600 { return "\(left / 60)m" }
+        let left = wholeSeconds(remaining)
+        if left > 3600 { return "\((left + 3599) / 3600)h" }
+        if left > 600 { return "\((left + 59) / 60)m" }
         return String(format: "%d:%02d", left / 60, left % 60)
+    }
+
+    /// Seconds from now until label next gives a different text while time is running. nil once nothing is left.
+    public static func labelChange(remaining: TimeInterval) -> TimeInterval? {
+        let left = wholeSeconds(remaining)
+        guard left > 0 else { return nil }
+        let unit = left > 3600 ? 3600 : left > 600 ? 60 : 1
+        // The text holds until the remaining time comes down to the next lower multiple of its unit.
+        return max(0, remaining - TimeInterval((left - 1) / unit * unit))
+    }
+
+    /// Rounded up. A timer aimed at a whole second may see a tiny remainder above it, which must not count as another second.
+    private static func wholeSeconds(_ remaining: TimeInterval) -> Int {
+        max(0, Int((remaining - 0.001).rounded(.up)))
     }
 
     public var cardID: UUID

@@ -62,11 +62,13 @@ final class BannerCardView: NSView {
     private var arrangement: Arrangement?
 
     private let inner = NSView()
-    private var icon = KindIconView(size: BannerCardView.compactIconSize,style: SettingsStore.shared.effective.iconStyle.value)
+    private var icon = KindIconView(size: BannerCardView.compactIconSize, style:SettingsStore.shared.effective.iconStyle.value)
     private let fieldsView = CardFieldsView()
     private let timeView = CardTimeView()
-    /// The timer that updates the number beside the ring every second on cards that are not questions.
-    private var feedNumberTimer: Timer?
+    /// Wakes once when the text of the time left next changes, then is scheduled again.
+    private var timeTimer: Timer?
+    /// The ring of a card that is not a question, and when it was received (systemUptime).
+    private var feedRing: (ring: BoardTimeRing, at: TimeInterval)?
     private let titleLabel = Labels.text(size: 13, weight: .semibold, colour: .labelColor, lines: 1)
     private let countLabel = Labels.badge()
     private let bodyLabel = Labels.text(size: 13, weight: .regular, colour: .secondaryLabelColor, lines: 2)
@@ -148,7 +150,6 @@ final class BannerCardView: NSView {
         arrangement = wanted
         // The strip and cells reach the card's edges, so they are clipped to its corners.
         inner.layer?.masksToBounds = layout == .split
-        timeView.ringFirst = layout == .split && wanted.hasStatus
 
         switch layout {
         case .compact: arrangeCompact(wanted)
@@ -193,7 +194,7 @@ final class BannerCardView: NSView {
         hintArea = inner
     }
 
-    /// A strip with the icon, named values and time left; title and body across the card; the buttons as cells along the bottom.
+    /// A strip with the icon, named values and, at the right-hand end, the time left; title and body across the card; the buttons as cells along the bottom.
     /// A strip with nothing but the icon would say nothing, so then the icon stands beside the title and there is no strip.
     private func arrangeSplit(_ arrangement: Arrangement) {
         let hasStrip = arrangement.hasFields || arrangement.hasStatus
@@ -207,10 +208,10 @@ final class BannerCardView: NSView {
         var constraints: [NSLayoutConstraint] = []
         if hasStrip {
             let strip = CardStripView()
-            let lines = Self.column((arrangement.hasFields ? [fieldsView] : []) + (arrangement.hasStatus ? [timeView] : []))
-            lines.spacing = 2
+            // Without named values the empty fieldsView still fills the row, so the time stays at the right-hand end.
+            let line = Self.row([fieldsView, timeView], alignment: .centerY)
             strip.addSubview(icon)
-            strip.addSubview(lines)
+            strip.addSubview(line)
             inner.addSubview(strip)
             constraints += [
                 strip.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
@@ -218,10 +219,12 @@ final class BannerCardView: NSView {
                 strip.topAnchor.constraint(equalTo: inner.topAnchor),
                 Self.soft(strip.heightAnchor.constraint(equalToConstant: CardStripView.height)),
                 icon.leadingAnchor.constraint(equalTo: strip.leadingAnchor, constant: Self.padding),
-                icon.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
-                lines.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.gap),
-                lines.trailingAnchor.constraint(equalTo: strip.trailingAnchor, constant: -Self.padding),
-                lines.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
+                // Slightly above the middle, because the badge hangs below the icon.
+                icon.centerYAnchor.constraint(equalTo: strip.centerYAnchor, constant: -1),
+                line.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Self.gap),
+                line.trailingAnchor.constraint(equalTo: strip.trailingAnchor, constant: -Self.padding),
+                line.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
+                timeView.widthAnchor.constraint(lessThanOrEqualTo: line.widthAnchor, multiplier: 0.6),
                 main.topAnchor.constraint(equalTo: strip.bottomAnchor),
                 column.leadingAnchor.constraint(equalTo: main.leadingAnchor, constant: Self.padding),
                 column.topAnchor.constraint(equalTo: main.topAnchor, constant: 11),
@@ -295,11 +298,7 @@ final class BannerCardView: NSView {
         column.detachesHiddenViews = true
         column.translatesAutoresizingMaskIntoConstraints = false
         for row in rows {
-            // The time left hugs its text at the left-hand end instead of filling the line.
-            let width = row is CardTimeView
-                ? row.widthAnchor.constraint(lessThanOrEqualTo: column.widthAnchor)
-                : row.widthAnchor.constraint(equalTo: column.widthAnchor)
-            width.isActive = true
+            row.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
         return column
     }
@@ -316,11 +315,13 @@ final class BannerCardView: NSView {
             if self.question?.item.id != question.item.id {
                 questionAppearedAt = Date()
                 DispatchQueue.main.asyncAfter(deadline: .now() + Self.questionLockDelay + 0.02) { [weak self] in
-                    self?.tickQuestion(now: Date())
+                    self?.updateButtons(now: Date())
                 }
             }
             self.question = question
+            feedRing = nil
         } else {
+            if !timed { feedRing = nil }
             question = nil
             questionAppearedAt = nil
         }
@@ -335,60 +336,53 @@ final class BannerCardView: NSView {
         listLabel.stringValue = card.lines.joined(separator: "\n")
         listLabel.isHidden = card.lines.isEmpty
         fieldsView.fields = card.fields
-        if let outcome = card.outcome { timeView.show(outcome: outcome) } else if !timed { timeView.clear() }
         toolTip = card.toolTip
         setAccessibilityLabel(card.accessibilityLabel)
         updateSwipeHint()
-        updateButtons(now: Date())
-        tickQuestion(now: Date())
+        refreshTime()
     }
 
     /// Sets the time ring and the time left beside it. Hidden if ring is nil (cards with no time limit, cards not at the front).
     func syncTimeRing(_ ring: BoardTimeRing?, kind: NotifyKind, reduceMotion: Bool) {
-        let colour = KindAppearance.of(kind).tint.colour
-        timeView.ring.sync(ring, colour: colour, reduceMotion: reduceMotion)
-        feedNumberTimer?.invalidate()
-        feedNumberTimer = nil
-        // For questions tickQuestion handles the number.
-        guard question == nil else { return }
-        guard let ring else {
+        timeView.ring.sync(ring, colour: KindAppearance.of(kind).tint.colour, reduceMotion: reduceMotion)
+        // A question's time is read from its expiry instead.
+        if question == nil { feedRing = ring.map { ($0, ProcessInfo.processInfo.systemUptime) } }
+        refreshTime()
+    }
+
+    /// Writes the time left, or how a finished question ended, and wakes again only when the text next changes.
+    /// The wake-up does not count time asleep, so the banner area redraws after waking.
+    private func refreshTime() {
+        stopClock()
+        updateButtons(now: Date())
+        guard let content else { return }
+        if let outcome = content.outcome {
+            timeView.show(outcome: outcome)
+            return
+        }
+        let time: CardTime
+        if let question, let left = question.timeLeft(now: Date()) {
+            time = left
+        } else if let feedRing {
+            let elapsed = feedRing.ring.isRunning ? ProcessInfo.processInfo.systemUptime - feedRing.at : 0
+            time = CardTime(remaining: feedRing.ring.remaining - elapsed)
+        } else {
             timeView.clear()
             return
         }
-        let start = ProcessInfo.processInfo.systemUptime
-        let update: @MainActor () -> Void = { [weak self] in
-            let elapsed = ring.isRunning ? ProcessInfo.processInfo.systemUptime - start : 0
-            self?.timeView.show(CardTime(remaining: ring.remaining - elapsed), urgentColour: colour)
+        timeView.show(time, urgentColour: KindAppearance.of(content.kind).tint.colour)
+        guard question != nil || feedRing?.ring.isRunning == true, let delay = time.changesIn else { return }
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshTime() }
         }
-        update()
-        guard ring.isRunning else { return }
-        let timer = Timer(timeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { update() } }
         RunLoop.main.add(timer, forMode: .common)
-        feedNumberTimer = timer
+        timeTimer = timer
     }
 
-    /// Redraws the question card's time left and button enabling for the current time. The banner area calls it every second.
-    func tickQuestion(now: Date) {
-        guard let question else { return }
-        if let time = question.timeLeft(now: now) {
-            timeView.show(time, urgentColour: KindAppearance.of(question.item.request.kind).tint.colour)
-        }
-        updateButtons(now: now)
-    }
-
-    /// Whether this is a question card that needs a running clock (open and nearing expiry, or still locked).
-    var needsQuestionTick: Bool {
-        guard let question, question.isLive else { return false }
-        // Below 10 minutes it is shown as minutes:seconds, so redraw every second.
-        return question.expiresAt.timeIntervalSinceNow < 601
-            || Date().timeIntervalSince(questionAppearedAt ?? .distantPast) < Self.questionLockDelay
-    }
-
-    /// The time at which an open question not yet needing a clock must start showing the seconds left (601 seconds before expiry).
-    /// The banner area wakes once at this time and starts the clock, because there is nothing else to redraw in between.
-    var questionTickStartsAt: Date? {
-        guard let question, question.isLive, !needsQuestionTick else { return nil }
-        return question.expiresAt.addingTimeInterval(-601)
+    /// Cancels the next wake-up. The banner area calls it when the card leaves the screen.
+    func stopClock() {
+        timeTimer?.invalidate()
+        timeTimer = nil
     }
 
     /// Whether this is an open question card (blocks close and swipe).

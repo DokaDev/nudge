@@ -64,6 +64,13 @@ final class BannerAreaController {
         observers.append(centre.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.screensChanged() }
         })
+        // Timers do not count time asleep, and a question expires by the wall clock. Redrawing sets the rings and the time left right again.
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.rerender() }
+        })
+        observers.append(centre.addObserver(forName: .NSSystemClockDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.rerender() }
+        })
     }
 
     // MARK: - Drawing

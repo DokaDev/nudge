@@ -83,15 +83,6 @@ final class CardTimeView: NSStackView {
     let ring = TimeRingView()
     private let label = Labels.text(size: 11, weight: .regular, colour: .labelColor, lines: 1)
 
-    /// ringFirst: the ring goes before the text (the strip) rather than at the right-hand end.
-    var ringFirst = false {
-        didSet {
-            guard ringFirst != oldValue else { return }
-            removeArrangedSubview(ring)
-            insertArrangedSubview(ring, at: ringFirst ? 0 : 1)
-        }
-    }
-
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -137,7 +128,8 @@ final class CardTimeView: NSStackView {
 
 /// The strip across the top of the split layout: a faint fill with a line under it.
 final class CardStripView: NSView {
-    static let height: CGFloat = 46
+    /// The 28pt icon with 6pt above it, and 8pt below for the badge that hangs under it.
+    static let height: CGFloat = 42
 
     init() {
         super.init(frame: .zero)

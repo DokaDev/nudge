@@ -83,10 +83,6 @@ final class BannerAreaRenderer {
     private(set) var feedHover = false
     private var hoverCheck: DispatchWorkItem?
     private var hoverWatch: Timer?
-    /// Redraws the question cards' seconds left and the 500ms unlock every second (every 0.25 seconds while locked).
-    private var questionTicker: Timer?
-    /// When only questions expiring far off exist, a timer that wakes once when the seconds left should start showing (61 seconds before expiry).
-    private var questionTickStart: Timer?
 
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -113,12 +109,12 @@ final class BannerAreaRenderer {
         var leavingFeedPanel: NSPanel?
         for (id, slot) in slots where !visibleIDs.contains(id) {
             slots[id] = nil
+            slot.card.stopClock()
             if slot.zone == .feed, slot.restingFrame != nil { leavingFeedPanel = slot.panel }
             retire(slot.panel, slide: swipedAway.removeValue(forKey: id))
         }
 
         if visibleCards.isEmpty && !showsMissedPill {
-            updateQuestionTicker()
             retireChrome()
             lastPeekFrames = []
             setFeedHover(false)
@@ -155,6 +151,7 @@ final class BannerAreaRenderer {
         let overflowSlots = decideSlots.dropFirst(fit)
         for slot in overflowSlots {
             slots[slot.id] = nil
+            slot.card.stopClock()
             if slot.restingFrame != nil {
                 retire(slot.panel, slide: nil)
             } else {
@@ -242,7 +239,6 @@ final class BannerAreaRenderer {
         }
 
         if snapshot.feedVisible.isEmpty { setFeedHover(false) }
-        updateQuestionTicker()
     }
 
     static func footerText(more: Int, new: Int, expanded: Bool = false) -> String? {
@@ -273,6 +269,7 @@ final class BannerAreaRenderer {
             return slot
         }
         if let old = slots[card.id] {
+            old.card.stopClock()
             retire(old.panel, slide: nil)
         }
 
@@ -298,48 +295,6 @@ final class BannerAreaRenderer {
         wire(slot)
         slots[card.id] = slot
         return slot
-    }
-
-    private func updateQuestionTicker() {
-        let needs = slots.values.contains { $0.card.needsQuestionTick }
-        if !needs {
-            questionTicker?.invalidate()
-            questionTicker = nil
-            scheduleQuestionTickStart()
-            return
-        }
-        questionTickStart?.invalidate()
-        questionTickStart = nil
-        guard questionTicker == nil else { return }
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let now = Date()
-                for slot in self.slots.values { slot.card.tickQuestion(now: now) }
-                self.updateQuestionTicker()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        questionTicker = timer
-    }
-
-    /// If there are only open questions expiring more than 61 seconds away, the clock is not run; it wakes once at the earliest "start showing seconds left" time.
-    /// render is called only when something else happens, so without this the seconds left would never appear when just one question is showing.
-    private func scheduleQuestionTickStart() {
-        questionTickStart?.invalidate()
-        questionTickStart = nil
-        guard let startsAt = slots.values.compactMap({ $0.card.questionTickStartsAt }).min() else { return }
-        let timer = Timer(timeInterval: max(0.05, startsAt.timeIntervalSinceNow), repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.questionTickStart = nil
-                let now = Date()
-                for slot in self.slots.values { slot.card.tickQuestion(now: now) }
-                self.updateQuestionTicker()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        questionTickStart = timer
     }
 
     private func measure(_ slot: CardSlot) -> CGFloat {
@@ -716,17 +671,16 @@ final class BannerAreaRenderer {
 
     /// Removes the area from this screen (the screen has gone or the setting picked another). Panels fade away and all clocks stop.
     func tearDown() {
-        for slot in slots.values { retire(slot.panel, slide: nil) }
+        for slot in slots.values {
+            slot.card.stopClock()
+            retire(slot.panel, slide: nil)
+        }
         slots = [:]
         retireChrome()
         lastPeekFrames = []
         lastSnapshot = nil
         for timer in springTimers.values { timer.invalidate() }
         springTimers = [:]
-        questionTicker?.invalidate()
-        questionTicker = nil
-        questionTickStart?.invalidate()
-        questionTickStart = nil
         hoverCheck?.cancel()
         hoverCheck = nil
         hoverWatch?.invalidate()

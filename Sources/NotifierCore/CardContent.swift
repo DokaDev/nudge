@@ -61,13 +61,17 @@ public struct CardTime: Sendable, Equatable {
     public let number: String
     /// The last 10 seconds, drawn in the kind's colour.
     public let isUrgent: Bool
+    /// Seconds until this has to be written again, if time is running. nil once nothing is left.
+    public let changesIn: TimeInterval?
 
     public static let suffix = "left"
     public var text: String { "\(number) \(Self.suffix)" }
 
     public init(remaining: TimeInterval) {
         number = BoardTimeRing.label(remaining: remaining)
-        isUrgent = remaining <= 10
+        // The same allowance as in the number, so that "0:10" and its colour arrive together.
+        isUrgent = remaining <= 10.001
+        changesIn = BoardTimeRing.labelChange(remaining: remaining)
     }
 }
 

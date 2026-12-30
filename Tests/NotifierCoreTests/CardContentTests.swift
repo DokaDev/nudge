@@ -49,6 +49,29 @@ struct CardContentTests {
         #expect(CardTime(remaining: 10).isUrgent)
     }
 
+    @Test("Rounded up at every boundary: a new 24-hour question stays at 24h until 23 hours are left", arguments: [
+        (86_400, "24h", 3_600), (86_399, "24h", 3_599), (82_800.5, "24h", 0.5), (82_800, "23h", 3_600),
+        (7_200, "2h", 3_600), (3_601, "2h", 1), (3_600, "60m", 60), (3_540.25, "60m", 0.25), (3_540, "59m", 60),
+        (601, "11m", 1), (600, "10:00", 1), (599.4, "10:00", 0.4), (60, "1:00", 1), (59, "0:59", 1), (1, "0:01", 1), (0.2, "0:01", 0.2),
+    ] as [(TimeInterval, String, TimeInterval)])
+    func timeBoundaries(remaining: TimeInterval, number: String, changesIn: TimeInterval) throws {
+        let time = CardTime(remaining: remaining)
+        #expect(time.number == number)
+        let change = try #require(time.changesIn)
+        #expect(abs(change - changesIn) < 1e-6)
+        // Just before the change the text is still the same, and at the change it is different.
+        #expect(CardTime(remaining: remaining - change + 0.01).number == number)
+        #expect(CardTime(remaining: remaining - change).number != number)
+    }
+
+    @Test("Nothing left needs no further change, and a tiny remainder does not count as another second")
+    func timeEnds() {
+        #expect(CardTime(remaining: 0).changesIn == nil)
+        #expect(CardTime(remaining: -5).changesIn == nil)
+        #expect(CardTime(remaining: 82_800.000_1).number == "23h")
+        #expect(CardTime(remaining: 10.000_1).isUrgent)
+    }
+
     @Test("A question has its time left only while open, and its outcome only once finished")
     func questionOutcome() {
         let ok = QuestionButton(id: "ok", label: "OK", role: .default)
