@@ -73,9 +73,25 @@ Including `system` in `styles` (on its own or with `banner` or `cursor`) sends t
 - **Questions**: the question's buttons (up to 4) become the notification's action buttons. An answer chosen from the notification answers the question exactly as pressing the card's button would (the same goes for `GET /notify/<id>` and `wait`). Whichever of the card or the notification is pressed first wins; once answered, the card closes and the notification is removed from Notification Centre. The notification is also removed on expiry or if the sender withdraws it (`DELETE`). A question sent with just `styles: ["system"]` is asked only through the notification, with no card. Clicking the body of the notification only opens the link and does not answer.
 - The response's `style` is `system`, and `placement` is also `system`. `system` is added to `capabilities` in `/health` only when running as Nudge.app.
 
-Requirements: macOS 26 or later, Xcode (Swift 6.2 or later toolchain).
+## Install
+
+Requires macOS 26 or later, on Apple silicon or Intel.
+
+1. Download `Nudge-v<version>.dmg` and `SHA256SUMS` from [Releases](https://github.com/DokaDev/nudge/releases).
+2. Check the download. In the folder that holds both files:
+
+   ```sh
+   shasum -a 256 -c SHA256SUMS
+   ```
+
+3. Open the disk image and drag Nudge to Applications.
+4. Open Nudge. Unless the release notes say otherwise, the app is not notarised by Apple, so macOS blocks it the first time. Close the warning, go to System Settings > Privacy & Security, scroll down to the message about Nudge and choose Open Anyway. This is needed once per downloaded version.
+
+Releases that are not notarised have an ad-hoc signature, which differs in every version, so macOS may ask for notification permission again after an update.
 
 ## Build
+
+Requires macOS 26 or later and Xcode (Swift 6.2 or later toolchain).
 
 ```sh
 git clone https://github.com/DokaDev/nudge.git
@@ -94,11 +110,36 @@ scripts/bundle.sh             # output: build/Nudge.app
 ```
 
 - The release build is done separately in `.build-app` (change this with `NUDGE_SCRATCH_PATH`). It does not overwrite `.build/release/Nudge`, which may be running.
-- Bundle: `Contents/MacOS/Nudge` (executable), `Contents/Info.plist` (bundle id `uk.dokalab.nudge`, version from `AppConfig.version`, `LSUIElement` so there is no Dock icon, macOS 26 or later), `Contents/Resources/AppIcon.icns` (app icon).
+- Bundle: `Contents/MacOS/Nudge` (universal executable for Apple silicon and Intel), `Contents/Info.plist` (bundle id `uk.dokalab.nudge`, version from `AppConfig.version`, `LSUIElement` so there is no Dock icon, macOS 26 or later), `Contents/Resources/AppIcon.icns` (app icon).
 - Signing: `NUDGE_SIGN_IDENTITY` if set, otherwise the first "Apple Development" certificate in the keychain, otherwise ad-hoc. With a stable signature, macOS sees rebuilds as the same app and does not ask for notification permission again.
 - The unbundled executable can still be used (for testing and debug runs). Only system notifications are missing.
 
 To verify with real macOS windows and HTTP, run `node scripts/verify-notify.mjs` after a release build. It launches a test app on a separate port and shows test banners and cursor notifications for about 15 seconds. If you close the persistent test banner yourself, it verifies the manual dismissal path; if you leave it, it verifies that the banner stays beyond the default display time. Closing other banners or hovering over them may affect the timing checks. Feed time only runs while the user is present, so the run may fail after more than 30 seconds without input or if the screen locks. The test app is cleaned up automatically on exit.
+
+### Making a release
+
+`scripts/make-dmg.sh` packs `build/Nudge.app` into `build/Nudge-v<version>.dmg`. GitHub Actions (`.github/workflows/release.yml`) runs the same scripts.
+
+1. Change `AppConfig.version` in `Sources/NotifierCore/AppConfig.swift` and get it onto `main`.
+2. Optionally run the Release workflow by hand on `main`. It does everything except publish, and keeps the disk image as a workflow artifact.
+3. Push a tag that matches the version:
+
+   ```sh
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+The workflow stops if the tag and `AppConfig.version` differ. Otherwise it runs the tests, builds and checks the disk image, and publishes a GitHub release with the image and `SHA256SUMS`.
+
+Without signing secrets the app gets an ad-hoc signature. To sign with a Developer ID certificate and notarise, add these secrets to the `release` environment of the repository, and limit that environment to `main` and `v*` tags. Set all five or none: with only some of them the run fails. This path has not been tested yet, so try it with a manual run first.
+
+| Secret | Value |
+| --- | --- |
+| `DEVELOPER_ID_CERTIFICATE_BASE64` | Developer ID Application certificate with its private key (`.p12`), in Base64 |
+| `DEVELOPER_ID_CERTIFICATE_PASSWORD` | Password of the `.p12` file |
+| `NOTARY_KEY_BASE64` | App Store Connect team API key (`.p8`), in Base64 |
+| `NOTARY_KEY_ID` | ID of that key |
+| `NOTARY_ISSUER_ID` | Issuer ID of that key |
 
 ## Running
 
@@ -467,7 +508,8 @@ Support/
   AppIcon-source.png          source picture of the app icon
   AppIcon-1024.png            1024px app icon picture, also used as the sample user icon by verify-notify.mjs
 scripts/
-  bundle.sh                   builds build/Nudge.app (release build, bundle, signing)
+  bundle.sh                   builds build/Nudge.app (universal release build, bundle, signing)
+  make-dmg.sh                 packs build/Nudge.app into a disk image
   verify-notify.mjs           checks a release build with real windows and HTTP
   make-icon.swift             draws AppIcon.icns (purple tile and white bell)
   import-icon.swift           makes AppIcon.icns from a picture file

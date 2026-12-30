@@ -1,0 +1,240 @@
+name: Release
+
+# A pushed tag `vX.Y.Z` (which must match AppConfig.version) tests Nudge, builds a universal
+# disk image, checks it and publishes a GitHub release with the image and its checksum.
+# A manual run does the same but publishes nothing: the files are only kept as a workflow artifact.
+#
+# Signing
+#   Without secrets the app gets an ad-hoc signature and is not notarised.
+#   With all five secrets below in the "release" environment, the app and the disk image are signed
+#   with the Developer ID certificate, notarised and stapled. With only some of them the run fails.
+#     DEVELOPER_ID_CERTIFICATE_BASE64    Developer ID Application certificate and key (.p12), in Base64
+#     DEVELOPER_ID_CERTIFICATE_PASSWORD  password of that .p12
+#     NOTARY_KEY_BASE64                  App Store Connect team API key (.p8), in Base64
+#     NOTARY_KEY_ID                      ID of that key
+#     NOTARY_ISSUER_ID                   issuer ID of that key
+#   NOT YET TESTED: the Developer ID path has never run, because the secrets do not exist yet.
+#   Try it with a manual run before pushing a tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build disk image
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    outputs:
+      notarised: ${{ steps.signing.outputs.developer_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the version
+        run: |
+          version="$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' Sources/NotifierCore/AppConfig.swift | head -n 1)"
+          if [[ -z "$version" ]]; then
+            echo "::error::Could not read AppConfig.version"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match AppConfig.version ($version)"
+            exit 1
+          fi
+          {
+            echo "VERSION=$version"
+            echo "DMG=build/Nudge-v$version.dmg"
+          } >> "$GITHUB_ENV"
+
+      - name: Test
+        run: swift test
+
+      - name: Choose the signature
+        id: signing
+        env:
+          DEVELOPER_ID_CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_BASE64 }}
+          DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          present=0
+          missing=()
+          for name in DEVELOPER_ID_CERTIFICATE_BASE64 DEVELOPER_ID_CERTIFICATE_PASSWORD NOTARY_KEY_BASE64 NOTARY_KEY_ID NOTARY_ISSUER_ID; do
+            if [[ -n "${!name}" ]]; then
+              present=$((present + 1))
+            else
+              missing+=("$name")
+            fi
+          done
+          if [[ $present -eq 0 ]]; then
+            echo "::notice::No signing secrets: the app gets an ad-hoc signature and is not notarised."
+            echo "developer_id=false" >> "$GITHUB_OUTPUT"
+          elif [[ $present -eq 5 ]]; then
+            echo "developer_id=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Some signing secrets are missing: ${missing[*]}. Set all five or none."
+            exit 1
+          fi
+
+      # Follows GitHub's guide "Installing an Apple certificate on macOS runners for Xcode development".
+      - name: Import the Developer ID certificate
+        id: certificate
+        if: steps.signing.outputs.developer_id == 'true'
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+        run: |
+          certificate="$RUNNER_TEMP/certificate.p12"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$keychain_password"
+
+          printf '%s' "$CERTIFICATE_BASE64" | base64 --decode -o "$certificate"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          rm -f "$certificate"
+          security set-key-partition-list -S apple-tool:,apple: -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychain -d user -s "$keychain"
+
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / { print $2; exit }')"
+          if [[ -z "$identity" ]]; then
+            echo "::error::The certificate secret holds no valid Developer ID Application identity"
+            exit 1
+          fi
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
+      - name: Build Nudge.app
+        env:
+          DEVELOPER_ID: ${{ steps.signing.outputs.developer_id }}
+          IDENTITY: ${{ steps.certificate.outputs.identity }}
+        run: |
+          if [[ "$DEVELOPER_ID" == "true" ]]; then
+            export NUDGE_SIGN_IDENTITY="${IDENTITY:?}" NUDGE_SIGN_TIMESTAMP=1
+          else
+            export NUDGE_SIGN_IDENTITY="-"
+          fi
+          scripts/bundle.sh
+
+      - name: Make the disk image
+        run: scripts/make-dmg.sh
+
+      - name: Sign, notarise and staple the disk image
+        if: steps.signing.outputs.developer_id == 'true'
+        timeout-minutes: 30
+        env:
+          IDENTITY: ${{ steps.certificate.outputs.identity }}
+          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          key="$RUNNER_TEMP/notary-key.p8"
+          result="$RUNNER_TEMP/notary-result.json"
+          printf '%s' "$NOTARY_KEY_BASE64" | base64 --decode -o "$key"
+          credentials=(--key "$key" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
+
+          codesign --timestamp --sign "$IDENTITY" "$DMG"
+          submitted=0
+          xcrun notarytool submit "$DMG" "${credentials[@]}" --wait --timeout 25m --output-format json > "$result" || submitted=$?
+          status="$(plutil -extract status raw "$result" || true)"
+          if [[ $submitted -ne 0 || "$status" != "Accepted" ]]; then
+            echo "::error::Notarisation failed (exit code $submitted)"
+            cat "$result"
+            if id="$(plutil -extract id raw "$result")"; then
+              xcrun notarytool log "$id" "${credentials[@]}" || true
+            fi
+            exit 1
+          fi
+          xcrun stapler staple "$DMG"
+
+      - name: Remove the keychain and keys
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary-key.p8"
+          if [[ -f "$RUNNER_TEMP/signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/signing.keychain-db"
+          fi
+
+      - name: Verify the disk image
+        env:
+          DEVELOPER_ID: ${{ steps.signing.outputs.developer_id }}
+        run: |
+          hdiutil verify -quiet "$DMG"
+          mount="$(mktemp -d)"
+          hdiutil attach "$DMG" -readonly -nobrowse -mountpoint "$mount" > /dev/null
+          trap 'hdiutil detach "$mount" -force > /dev/null' EXIT
+          app="$mount/Nudge.app"
+
+          # test, not [[ ]]: a false [[ ]] does not stop the script in the bash 3.2 of macOS.
+          test "$(readlink "$mount/Applications")" = "/Applications"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
+          lipo "$app/Contents/MacOS/Nudge" -verify_arch arm64
+          lipo "$app/Contents/MacOS/Nudge" -verify_arch x86_64
+          codesign --verify --strict --deep --verbose=2 "$app"
+          if [[ "$DEVELOPER_ID" == "true" ]]; then
+            codesign --verify --strict "$DMG"
+            xcrun stapler validate "$DMG"
+            spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+            spctl --assess --type execute --verbose=2 "$app"
+          fi
+          echo "Verified $DMG: version $VERSION, $(lipo -archs "$app/Contents/MacOS/Nudge")"
+
+      - name: Checksum
+        run: |
+          cd build
+          shasum -a 256 "$(basename "$DMG")" > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nudge
+          path: |
+            ${{ env.DMG }}
+            build/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    name: GitHub release
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Nudge
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTARISED: ${{ needs.build.outputs.notarised }}
+        run: |
+          cd dist
+          sha256sum --check --strict SHA256SUMS
+          notes="For macOS 26 or later, on Apple silicon and Intel. SHA256SUMS holds the checksum of the disk image."
+          if [[ "$NOTARISED" == "true" ]]; then
+            notes+=" This build is notarised by Apple."
+          else
+            notes+=" This build is not notarised by Apple: macOS blocks it the first time you open it. After that attempt, go to System Settings > Privacy & Security and choose Open Anyway."
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Nudge $GITHUB_REF_NAME" \
+            --notes "$notes" --generate-notes ./*.dmg SHA256SUMS
