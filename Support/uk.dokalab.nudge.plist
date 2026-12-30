@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>uk.dokalab.nudge</string>
+
+    <!-- When installing, replace __EXECUTABLE_PATH__ and __HOME__ with real absolute paths (see the README). -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>__EXECUTABLE_PATH__</string>
+    </array>
+
+    <!-- Run at login -->
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Relaunch only after an abnormal exit. "Quit Nudge" in the menu (normal exit 0) is left alone. -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <!-- A menu bar app, so GUI sessions only -->
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>NUDGE_PORT</key>
+        <string>47817</string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/Nudge.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/Nudge.log</string>
+</dict>
+</plist>
