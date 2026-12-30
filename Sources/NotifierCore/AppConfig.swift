@@ -2,7 +2,7 @@ import Foundation
 
 public enum AppConfig {
     public static let appName = "Nudge"
-    public static let version = "0.3.0"
+    public static let version = "0.1.0"
     public static let defaultPort: UInt16 = 47817
     /// The capabilities in /health. Senders use them to find out whether they may use new fields.
     public static let capabilities = ["questions", "order", "group", "missed"]
